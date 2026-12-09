@@ -1971,9 +1971,22 @@ export class QueueManager extends EventEmitter {
       return
     }
 
-    this.statistics.record([this.queue[index]])
+    const runtime = this.queue[index]
+    this.statistics.record([runtime])
     this.queue.splice(index, 1)
     this.emitQueueUpdate()
+    this.abortPreparationOfRemovedJobs([runtime])
+  }
+
+  /**
+   * The job the queue has picked stays 'queued' while its NAM version is read, so it can
+   * still be removed. Abort its preparation so runJob never launches training for it.
+   */
+  private abortPreparationOfRemovedJobs(removed: JobRuntimeState[]): void {
+    if (this.currentJob && removed.includes(this.currentJob)) {
+      log.info('Selected job was removed from the queue before training started:', this.currentJob.jobId)
+      this.activePreparationAbortController?.abort()
+    }
   }
 
   tagQueueItemBatch(jobId: string, batchId: string, batchSourceName: string): JobRuntimeState | null {
@@ -2014,15 +2027,18 @@ export class QueueManager extends EventEmitter {
       this.queue.splice(index, 0, runtime)
       throw error
     }
+    this.abortPreparationOfRemovedJobs([runtime])
     return cloneJobSpec(runtime.frozenJob)
   }
 
   unqueueAll(): JobSpec[] {
     const restoredDrafts: JobSpec[] = []
+    const removedRuntimes: JobRuntimeState[] = []
     const previousQueue = this.queue
     this.queue = this.queue.filter((runtime) => {
       if (QUEUED_JOB_STATUSES.includes(runtime.status)) {
         restoredDrafts.push(cloneJobSpec(runtime.frozenJob))
+        removedRuntimes.push(runtime)
         return false
       }
       return true
@@ -2033,6 +2049,7 @@ export class QueueManager extends EventEmitter {
       this.queue = previousQueue
       throw error
     }
+    this.abortPreparationOfRemovedJobs(removedRuntimes)
     return restoredDrafts
   }
 
@@ -2444,6 +2461,12 @@ export class QueueManager extends EventEmitter {
       }
       return 'completed'
     } catch (error) {
+      // Removed from the queue while its NAM version was being read: it is a draft again,
+      // so leave it untouched and let the queue move on to the next job.
+      if (!this.queue.includes(runtime)) {
+        return 'completed'
+      }
+
       if (isA2DiagnosticsPendingError(error)) {
         this.blockRuntimeForPendingA2Diagnostics(runtime, error.message)
         this.emitJobUpdate(runtime)
