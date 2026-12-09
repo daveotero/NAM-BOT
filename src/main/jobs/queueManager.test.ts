@@ -19,6 +19,7 @@ vi.mock('electron', () => ({
 const runNamFullMock = vi.hoisted(() => vi.fn<typeof import('../backend/adapter').runNamFull>())
 const inspectTorchRuntimeMock = vi.hoisted(() => vi.fn())
 const analyzeNamLatencyMock = vi.hoisted(() => vi.fn())
+const detectNamVersionMock = vi.hoisted(() => vi.fn<typeof import('../backend/adapter').detectNamVersion>())
 const requestTrainingControlMock = vi.hoisted(() => vi.fn<typeof import('./training-control').requestTrainingControl>())
 
 vi.mock('./training-control', () => ({ requestTrainingControl: requestTrainingControlMock }))
@@ -45,6 +46,7 @@ vi.mock('../backend/adapter', () => {
   return {
     analyzeNamLatency: analyzeNamLatencyMock,
     compareVersions,
+    detectNamVersion: detectNamVersionMock,
     inspectTorchRuntime: inspectTorchRuntimeMock,
     runNamFull: runNamFullMock
   }
@@ -163,6 +165,9 @@ beforeEach(() => {
   })
   requestTrainingControlMock.mockReset()
   inspectTorchRuntimeMock.mockResolvedValue(null)
+  detectNamVersionMock.mockReset()
+  // Tests that need a version set it with setKnownNamVersion or override this.
+  detectNamVersionMock.mockResolvedValue(null)
 })
 
 afterEach(() => {
@@ -500,9 +505,29 @@ describe('QueueManager A2 diagnostics gate', () => {
     const queueManager = createQueueManager()
 
     await expect(queueManager.validateJobCanTrain(buildJobSpec())).resolves.toBeUndefined()
+    expect(detectNamVersionMock).not.toHaveBeenCalled()
   })
 
-  it('keeps a queued A2 job blocked instead of failing when diagnostics are pending', async () => {
+  it('reads the NAM version itself when an A2 run starts before Diagnostics has run', async () => {
+    const queueManager = createQueueManager()
+    detectNamVersionMock.mockResolvedValue('0.13.0')
+    runNamFullMock.mockImplementation(async (_settings, _args, hooks) => {
+      hooks.onStarted(1234)
+      hooks.onExit(1)
+      return { cancel: vi.fn(), forceKill: vi.fn(async () => true), forceKillSync: vi.fn() }
+    })
+    queueManager.addToQueue(buildJobSpec())
+    queueManager.addToQueue(buildJobSpec())
+
+    await queueManager.startQueue()
+
+    expect(runNamFullMock).toHaveBeenCalledTimes(2)
+    // The version found for the first run is reused for the rest of the session.
+    expect(detectNamVersionMock).toHaveBeenCalledTimes(1)
+    expect(queueManager.getQueue().every((runtime) => runtime.errorCategory !== 'a2_diagnostics_pending')).toBe(true)
+  })
+
+  it('keeps a queued A2 job blocked instead of failing when the NAM version cannot be read', async () => {
     const queueManager = createQueueManager()
     queueManager.addToQueue(buildJobSpec())
 
@@ -514,7 +539,8 @@ describe('QueueManager A2 diagnostics gate', () => {
     expect(runtime.errorCategory).toBe('a2_diagnostics_pending')
     expect(runtime.startedAt).toBeUndefined()
     expect(runtime.finishedAt).toBeUndefined()
-    expect(runtime.userMessages.at(-1)).toContain('has not confirmed the installed NAM version yet')
+    expect(detectNamVersionMock).toHaveBeenCalledTimes(1)
+    expect(runtime.userMessages.at(-1)).toContain('could not read the installed NAM version')
   })
 
   it('leaves no workspace and no preparing state behind while A2 diagnostics are pending', async () => {

@@ -28,6 +28,15 @@ export function getDiagnosticStatusLabel(status: DiagnosticStatus): string {
   }
 }
 
+/** Saved results can be days old, so anything not from today shows its date. */
+export function formatCheckedAt(checkedAt: string, now: Date = new Date()): string {
+  const checked = new Date(checkedAt)
+  if (Number.isNaN(checked.getTime())) return checkedAt
+  return checked.toDateString() === now.toDateString()
+    ? checked.toLocaleTimeString()
+    : checked.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
 /** The dashboard and Diagnostics use the same reading hierarchy and status language. */
 export default function DiagnosticSummaryCard({ summary }: { summary: DiagnosticSummary }): JSX.Element {
   return (
@@ -41,7 +50,7 @@ export default function DiagnosticSummaryCard({ summary }: { summary: Diagnostic
       <strong className="diagnostic-summary-label">{summary.label}</strong>
       <p className="diagnostic-summary-detail">{summary.detail}</p>
       {summary.checkedAt && (
-        <small className="diagnostic-summary-time">Checked {new Date(summary.checkedAt).toLocaleTimeString()}</small>
+        <small className="diagnostic-summary-time">Checked {formatCheckedAt(summary.checkedAt)}</small>
       )}
     </div>
   )

@@ -245,7 +245,7 @@ Cancel and navigation prompts protect changed fields and selected batch files. A
 
 ## Recover and repeat work
 
-A2 jobs require NAM `0.13.0` or later. A confirmed older version blocks enqueue with upgrade guidance. If the selected environment's NAM version has not been confirmed, the job can wait in Queue with **Diagnostics needed**. Open [Diagnostics](diagnostics.md) and run **Re-check All**. Confirming a compatible version resumes a diagnostics-blocked queue during the same uninterrupted session.
+A2 jobs require NAM `0.13.0` or later. A confirmed older version blocks enqueue with upgrade guidance. When an A2 job starts and the version is not yet known this session, NAM-BOT reads it from the selected environment first. If it cannot, the job waits in Queue with **Diagnostics needed**. Open [Diagnostics](diagnostics.md) and run **Re-check All**. Confirming a compatible version resumes a diagnostics-blocked queue during the same uninterrupted session.
 
 After restarting NAM-BOT, waiting jobs remain paused until you select **Resume Queue**. A run that was active at the interruption is marked failed because its training process is no longer attached. Review its logs and any remaining process before starting another attempt.
 

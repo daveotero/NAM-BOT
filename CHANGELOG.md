@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- NAM-BOT no longer runs its environment checks at launch, which started about ten Conda and Python processes each time. The Dashboard and status bar show the last saved results with the date they were checked, and opening Diagnostics runs fresh checks.
+- A2 jobs read the installed NAM version themselves when they start, instead of waiting for Diagnostics to run.
+
 ## [0.7.1] - 2026-10-30
 
 ### Changed

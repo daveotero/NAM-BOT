@@ -8,7 +8,9 @@ The screenshot shows an example NVIDIA environment. Your device and environment 
 
 ## Run the checks
 
-Open **Diagnostics** from the sidebar. Checks load automatically. Choose **Re-check All** after changing Settings, installing packages, or applying a repair.
+Open **Diagnostics** from the sidebar. NAM-BOT does not run these checks at launch, because each one starts Conda and Python. Opening Diagnostics runs every check that has not run this session. Until then, the page shows the last saved results with the date they were checked. Choose **Re-check All** after changing Settings, installing packages, or applying a repair.
+
+NAM-BOT keeps the last result of each check for the current environment and workspace. Changing either setting, or updating NAM-BOT, clears them. Before an A2 job starts, the queue reads the installed NAM version itself if it is not yet known this session, so training does not wait for Diagnostics.
 
 The page has four sections: **Overview**, **Actions**, **Check matrix**, and **Advanced details**. Start with Overview, follow the repair in Actions, then re-check. A successful Backend check alone does not establish that the whole training setup is ready.
 

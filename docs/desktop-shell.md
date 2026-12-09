@@ -106,7 +106,7 @@ These checks do not cover physical keyboard and mouse behavior for every OS cont
 
 The suite sets `NAM_BOT_DESKTOP_SHELL_SMOKE=1` and creates a dedicated `nam-bot-shell-*` directory directly under the system temporary directory. Its absolute path is passed through `NAM_BOT_DESKTOP_SHELL_DATA`. Bootstrap validates the location and sets `userData` and Chromium session data before importing persistence modules.
 
-Smoke mode skips startup backend and update checks, supplies inert backend IPC fixtures, and disables training operations. `NAM_BOT_DESKTOP_SHELL_ACTIVE=1` can simulate active work for the real quit guard without starting a trainer. These switches belong to automated tests. The temporary profile is retained for diagnosis and cannot fall back to normal NAM-BOT data.
+Smoke mode skips the startup update check, supplies inert backend IPC fixtures (including empty saved diagnostics), and disables training operations. `NAM_BOT_DESKTOP_SHELL_ACTIVE=1` can simulate active work for the real quit guard without starting a trainer. These switches belong to automated tests. The temporary profile is retained for diagnosis and cannot fall back to normal NAM-BOT data.
 
 ### Evidence and limits
 

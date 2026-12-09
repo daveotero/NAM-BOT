@@ -182,4 +182,5 @@ export interface NamVersionInfo {
   publishedAt: string | null
   checkStatus: 'ok' | 'offline' | 'rate_limited' | 'error'
   errorMessage?: string
+  checkedAt?: string
 }

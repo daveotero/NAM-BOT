@@ -31,6 +31,7 @@ export interface NamBotApi {
     get: () => Promise<unknown>
     save: (settings: unknown) => Promise<AppSettings>
     validate: () => Promise<unknown>
+    getSavedDiagnostics: () => Promise<unknown>
     detectConda: () => Promise<unknown>
     getAcceleratorDiagnostics: () => Promise<unknown>
     getTrainingLaunchDiagnostics: () => Promise<unknown>
@@ -128,6 +129,7 @@ const api: NamBotApi = {
     get: () => invoke('settings:get'),
     save: (settings) => invoke('settings:save', settings),
     validate: () => invoke('settings:validate'),
+    getSavedDiagnostics: () => invoke('settings:getSavedDiagnostics'),
     detectConda: () => invoke('settings:detectConda'),
     getAcceleratorDiagnostics: () => invoke('settings:getAcceleratorDiagnostics'),
     getTrainingLaunchDiagnostics: () => invoke('settings:getTrainingLaunchDiagnostics'),

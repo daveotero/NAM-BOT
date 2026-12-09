@@ -2546,6 +2546,10 @@ export async function detectNamVersion(settings: AppSettings): Promise<string | 
 }
 
 export async function getNamVersionInfo(settings: AppSettings): Promise<NamVersionInfo> {
+  return { ...await inspectNamVersionInfo(settings), checkedAt: new Date().toISOString() }
+}
+
+async function inspectNamVersionInfo(settings: AppSettings): Promise<NamVersionInfo> {
   const [installedVersion, latestResult] = await Promise.all([
     detectNamVersion(settings),
     fetchLatestNamVersion()

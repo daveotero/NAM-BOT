@@ -17,7 +17,8 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (name: string, handler: Handler) => harness.handlers.set(name, handler) },
   dialog: { showSaveDialog: harness.showSaveDialog }, shell: {}
 }))
-vi.mock('../backend/adapter', () => ({ compareVersions: () => 0 }))
+// No NAM version can be read, so a queued A2 job stays queued instead of training.
+vi.mock('../backend/adapter', () => ({ compareVersions: () => 0, detectNamVersion: async () => null }))
 vi.mock('../persistence/atomicFile', async (importOriginal) => {
   const original = await importOriginal<typeof import('../persistence/atomicFile')>()
   return {

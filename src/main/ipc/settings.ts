@@ -1,6 +1,7 @@
 import { ipcMain, BrowserWindow } from 'electron'
 import log from 'electron-log/main'
 import { loadSettings, saveSettings } from '../persistence/settingsStore'
+import { loadSavedDiagnostics, saveDiagnosticResult, type SavedDiagnostics } from '../persistence/diagnosticsStore'
 import {
   detectCondaOnPath,
   getNamVersionInfo,
@@ -14,7 +15,7 @@ import { buildBackendSettingsKey } from '../../shared/backend-settings'
 import { showOpenDialogFor } from './dialogs'
 
 let cachedSettings: AppSettings | null = null
-// The startup check and the Dashboard ask at the same moment; share one run per backend target.
+// Settings and Diagnostics can ask at the same moment; share one run per backend target.
 const validationsInFlight = new Map<string, Promise<BackendValidationSummary>>()
 
 export function getCurrentSettings(): AppSettings {
@@ -33,6 +34,7 @@ function validateAndBroadcast(): Promise<BackendValidationSummary> {
 
   const validation = (async (): Promise<BackendValidationSummary> => {
     const result = { ...await validateBackend(settings), settingsKey }
+    saveDiagnosticResult(settings, 'validation', result)
     if (cachedSettings && buildBackendSettingsKey(cachedSettings) === settingsKey) {
       BrowserWindow.getAllWindows().forEach((win) => {
         win.webContents.send('backend:validationUpdated', result)
@@ -94,11 +96,17 @@ export function setupIpcHandlers(): void {
     }
   })
 
+  ipcMain.handle('settings:getSavedDiagnostics', (): SavedDiagnostics => {
+    return loadSavedDiagnostics(getCurrentSettings())
+  })
+
   ipcMain.handle('settings:getAcceleratorDiagnostics', async () => {
     try {
       const settings: AppSettings = cachedSettings || loadSettings()
       cachedSettings = settings
-      return await inspectAcceleratorDiagnostics(settings)
+      const result = await inspectAcceleratorDiagnostics(settings)
+      saveDiagnosticResult(settings, 'acceleratorDiagnostics', result)
+      return result
     } catch (error) {
       log.error('Failed to inspect accelerator diagnostics:', error)
       throw error
@@ -109,7 +117,9 @@ export function setupIpcHandlers(): void {
     try {
       const settings: AppSettings = cachedSettings || loadSettings()
       cachedSettings = settings
-      return await inspectTrainingLaunchDiagnostics(settings)
+      const result = await inspectTrainingLaunchDiagnostics(settings)
+      saveDiagnosticResult(settings, 'trainingLaunchDiagnostics', result)
+      return result
     } catch (error) {
       log.error('Failed to inspect training launch diagnostics:', error)
       throw error
@@ -122,6 +132,7 @@ export function setupIpcHandlers(): void {
     try {
       const result = await getNamVersionInfo(settings)
       getQueueManager().setKnownNamVersion(settings, result.installedVersion)
+      saveDiagnosticResult(settings, 'namVersionInfo', result)
       return result
     } catch (error) {
       log.error('Failed to get NAM version info:', error)
@@ -168,13 +179,4 @@ export function setupIpcHandlers(): void {
   })
 
   log.info('IPC handlers registered')
-}
-
-export async function validateBackendOnStartup(): Promise<void> {
-  try {
-    await validateAndBroadcast()
-    log.info('Startup backend validation finished')
-  } catch (error) {
-    log.error('Startup backend validation failed:', error)
-  }
 }

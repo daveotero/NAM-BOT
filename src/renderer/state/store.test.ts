@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { shouldAutoLoadResource, useAppStore, type AppSettings, type BackendValidationSummary } from './store'
+import { shouldRunDiagnosticCheck, useAppStore, type AppSettings, type BackendValidationSummary } from './store'
 import { buildBackendSettingsKey } from '../../shared/backend-settings'
 
 const initialState = useAppStore.getState()
@@ -48,15 +48,57 @@ describe('diagnostic auto-loading', () => {
     useAppStore.getState().setValidation({ ...result, settingsKey: buildBackendSettingsKey(settings) })
     expect(useAppStore.getState().validation?.overallOk).toBe(true)
   })
-  it('loads an idle resource once', () => {
-    expect(shouldAutoLoadResource(null, false, null)).toBe(true)
+  it('runs a check that has not run this session', () => {
+    expect(shouldRunDiagnosticCheck(false, false, null)).toBe(true)
+  })
+
+  it('does not repeat a check that already ran this session', () => {
+    expect(shouldRunDiagnosticCheck(true, false, null)).toBe(false)
   })
 
   it('does not automatically retry a failed resource', () => {
-    expect(shouldAutoLoadResource(null, false, 'probe failed')).toBe(false)
+    expect(shouldRunDiagnosticCheck(false, false, 'probe failed')).toBe(false)
   })
 
   it('does not overlap an in-flight request', () => {
-    expect(shouldAutoLoadResource(null, true, null)).toBe(false)
+    expect(shouldRunDiagnosticCheck(false, true, null)).toBe(false)
+  })
+})
+
+describe('saved diagnostics at launch', () => {
+  const settings: AppSettings = { condaExecutablePath: 'conda', backendMode: 'conda-name', environmentName: 'nam', environmentPrefixPath: null, defaultOutputRoot: null, defaultWorkspaceRoot: null, defaultPresetId: 'a2-packed-wavenet', autoOpenResultsFolder: false, notificationsEnabled: true, defaultAuthorName: '', defaultAuthorUrl: '' }
+  const check = { ok: true, code: 'ok', title: 'Ready', message: 'Ready' }
+  const saved: BackendValidationSummary = { settingsKey: buildBackendSettingsKey(settings), checkedAt: '2026-12-01T10:00:00.000Z', overallOk: false, condaReachable: check, environmentReachable: check, pythonReachable: check, namInstalled: check, namFullAvailable: check }
+
+  it('shows saved results without counting them as checked this session', async () => {
+    vi.stubGlobal('window', { namBot: { settings: { getSavedDiagnostics: vi.fn(async () => ({ validation: saved, acceleratorDiagnostics: null, trainingLaunchDiagnostics: null, namVersionInfo: null })) } } })
+    useAppStore.setState({ settings })
+
+    await useAppStore.getState().loadSavedDiagnostics()
+
+    expect(useAppStore.getState().validation).toEqual(saved)
+    expect(useAppStore.getState().diagnosticsCheckedThisSession.validation).toBe(false)
+  })
+
+  it('keeps a result that was checked this session over a saved one', async () => {
+    const fresh = { ...saved, overallOk: true, checkedAt: '2026-12-08T10:00:00.000Z' }
+    vi.stubGlobal('window', { namBot: { settings: { getSavedDiagnostics: vi.fn(async () => ({ validation: saved, acceleratorDiagnostics: null, trainingLaunchDiagnostics: null, namVersionInfo: null })) } } })
+    useAppStore.setState({ settings })
+    useAppStore.getState().setValidation(fresh)
+
+    await useAppStore.getState().loadSavedDiagnostics()
+
+    expect(useAppStore.getState().validation).toEqual(fresh)
+    expect(useAppStore.getState().diagnosticsCheckedThisSession.validation).toBe(true)
+  })
+
+  it('forgets which checks ran when the backend settings change', async () => {
+    vi.stubGlobal('window', { namBot: { settings: { save: vi.fn(async (value: AppSettings) => value) } } })
+    useAppStore.setState({ settings })
+    useAppStore.getState().setValidation(saved)
+
+    await useAppStore.getState().saveSettings({ ...settings, environmentName: 'other' })
+
+    expect(useAppStore.getState().diagnosticsCheckedThisSession.validation).toBe(false)
   })
 })

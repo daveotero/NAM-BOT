@@ -15,7 +15,7 @@ import { join } from 'path'
 import { pathToFileURL } from 'url'
 import log from 'electron-log/main'
 import { existsSync, mkdirSync } from 'fs'
-import { getCurrentSettings, setupIpcHandlers, validateBackendOnStartup } from './ipc/settings'
+import { getCurrentSettings, setupIpcHandlers } from './ipc/settings'
 import { setupJobIpcHandlers } from './ipc/jobs'
 import { setupPresetIpcHandlers } from './ipc/presets'
 import { setupLogsIpcHandlers } from './ipc/logs'
@@ -443,9 +443,10 @@ function createWindow(): void {
     mainWindow.loadFile(bundledRendererPath)
   }
 
+  // Environment checks run when Diagnostics opens or a job needs them, not at launch:
+  // each one starts Conda and Python, and several load PyTorch.
   mainWindow.webContents.once('did-finish-load', () => {
     if (isDesktopShellSmoke) return
-    void validateBackendOnStartup()
     void checkForUpdatesOnStartup()
   })
 

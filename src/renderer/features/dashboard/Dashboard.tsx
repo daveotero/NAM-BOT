@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type JSX } from 'react'
 import log from 'electron-log/renderer'
 import {
-  type AcceleratorDiagnosticsSummary, type BackendValidationSummary,
+  type AcceleratorDiagnosticsSummary, type BackendValidationSummary, type DiagnosticResource,
   type NamVersionInfo, type TrainingLaunchDiagnosticsSummary,
-  shouldAutoLoadResource, useAppStore
+  useAppStore
 } from '../../state/store'
 import { type JobRuntimeState, MIN_A2_NAM_VERSION } from '../../state/types'
 import RuntimeCard from '../jobs/RuntimeCard'
@@ -65,9 +65,9 @@ function getNamVersionCardStatus(namVersionInfo: NamVersionInfo | null): Diagnos
   return namVersionInfo.checkStatus !== 'ok' || namVersionInfo.isUpToDate === false ? 'warn' : 'pass'
 }
 
-function getNamVersionCardLabel(namVersionInfo: NamVersionInfo | null): string {
+function getNamVersionCardLabel(namVersionInfo: NamVersionInfo | null, checking: boolean): string {
   if (!namVersionInfo) {
-    return 'Checking'
+    return checking ? 'Checking' : 'Not checked'
   }
 
   if (namVersionInfo.checkStatus !== 'ok') {
@@ -89,18 +89,30 @@ function getNamVersionCardLabel(namVersionInfo: NamVersionInfo | null): string {
   return 'Unknown'
 }
 
+/** The Dashboard never starts checks: it shows this session's or the last saved results. */
+function getMissingResultText(checking: boolean): { label: string; detail: string } {
+  return checking
+    ? { label: 'Checking', detail: 'Diagnostics is checking this now.' }
+    : { label: 'Not checked', detail: 'Open Diagnostics to check.' }
+}
+
 function getDashboardDiagnosticsCards(
   validation: BackendValidationSummary | null,
   acceleratorDiagnostics: AcceleratorDiagnosticsSummary | null,
   trainingLaunchDiagnostics: TrainingLaunchDiagnosticsSummary | null,
-  namVersionInfo: NamVersionInfo | null
+  namVersionInfo: NamVersionInfo | null,
+  checking: Record<DiagnosticResource, boolean>
 ): DiagnosticSummary[] {
+  const missingBackend = getMissingResultText(checking.validation)
+  const missingAccelerator = getMissingResultText(checking.acceleratorDiagnostics)
+  const missingLaunch = getMissingResultText(checking.trainingLaunchDiagnostics)
+  const missingVersion = getMissingResultText(checking.namVersionInfo)
   return [
     {
       title: 'Backend',
       status: validation ? (validation.overallOk ? 'pass' : 'fail') : 'skip',
-      label: validation ? (validation.overallOk ? 'Ready' : 'Needs Fix') : 'Checking',
-      detail: validation ? (validation.overallOk ? 'Conda, Python, NAM, and nam-full are reachable.' : 'One or more backend checks failed.') : 'Waiting for backend validation.',
+      label: validation ? (validation.overallOk ? 'Ready' : 'Needs Fix') : missingBackend.label,
+      detail: validation ? (validation.overallOk ? 'Conda, Python, NAM, and nam-full are reachable.' : 'One or more backend checks failed.') : missingBackend.detail,
       checkedAt: validation?.checkedAt ?? null
     },
     {
@@ -114,10 +126,10 @@ function getDashboardDiagnosticsCards(
           : acceleratorDiagnostics.status === 'advisory'
           ? 'Check Setup'
           : acceleratorDiagnostics.status === 'not_checked'
-          ? 'Checking'
+          ? 'Not checked'
           : 'Needs Fix'
-        : 'Checking',
-      detail: acceleratorDiagnostics?.headline ?? 'Waiting for accelerator diagnostics.',
+        : missingAccelerator.label,
+      detail: acceleratorDiagnostics?.headline ?? missingAccelerator.detail,
       checkedAt: acceleratorDiagnostics?.checkedAt ?? null
     },
     {
@@ -129,20 +141,20 @@ function getDashboardDiagnosticsCards(
           : trainingLaunchDiagnostics.status === 'advisory'
           ? 'Check Setup'
           : trainingLaunchDiagnostics.status === 'not_checked'
-          ? 'Checking'
+          ? 'Not checked'
           : 'Blocked'
-        : 'Checking',
-      detail: trainingLaunchDiagnostics?.headline ?? 'Waiting for launch readiness diagnostics.',
+        : missingLaunch.label,
+      detail: trainingLaunchDiagnostics?.headline ?? missingLaunch.detail,
       checkedAt: trainingLaunchDiagnostics?.checkedAt ?? null
     },
     {
       title: 'NAM Version',
       status: getNamVersionCardStatus(namVersionInfo),
-      label: getNamVersionCardLabel(namVersionInfo),
+      label: getNamVersionCardLabel(namVersionInfo, checking.namVersionInfo),
       detail: namVersionInfo?.checkStatus === 'ok'
         ? `${namVersionInfo.installedVersion ? `Installed ${namVersionInfo.installedVersion}` : 'Not detected in the selected environment'}; latest ${namVersionInfo.latestVersion ?? 'unknown'}. A2 training requires ${MIN_A2_NAM_VERSION}+.`
-        : namVersionInfo?.errorMessage ?? 'Waiting for version check.',
-      checkedAt: null
+        : namVersionInfo?.errorMessage ?? missingVersion.detail,
+      checkedAt: namVersionInfo?.checkedAt ?? null
     }
   ]
 }
@@ -156,14 +168,6 @@ export default function Dashboard({ onNavigate }: DashboardProps): JSX.Element {
   const isAcceleratorDiagnosticsLoading = useAppStore((state) => state.isAcceleratorDiagnosticsLoading)
   const isTrainingLaunchDiagnosticsLoading = useAppStore((state) => state.isTrainingLaunchDiagnosticsLoading)
   const isNamVersionInfoLoading = useAppStore((state) => state.isNamVersionInfoLoading)
-  const validationError = useAppStore((state) => state.validationError)
-  const acceleratorDiagnosticsError = useAppStore((state) => state.acceleratorDiagnosticsError)
-  const trainingLaunchDiagnosticsError = useAppStore((state) => state.trainingLaunchDiagnosticsError)
-  const namVersionInfoError = useAppStore((state) => state.namVersionInfoError)
-  const validateBackend = useAppStore((state) => state.validateBackend)
-  const loadAcceleratorDiagnostics = useAppStore((state) => state.loadAcceleratorDiagnostics)
-  const loadTrainingLaunchDiagnostics = useAppStore((state) => state.loadTrainingLaunchDiagnostics)
-  const loadNamVersionInfo = useAppStore((state) => state.loadNamVersionInfo)
   const draftCount = useAppStore((state) => state.drafts.length)
   const queue = useAppStore((state) => state.queue)
   const presets = useAppStore((state) => state.presets)
@@ -201,7 +205,13 @@ export default function Dashboard({ onNavigate }: DashboardProps): JSX.Element {
     validation,
     acceleratorDiagnostics,
     trainingLaunchDiagnostics,
-    namVersionInfo
+    namVersionInfo,
+    {
+      validation: isBackendValidationLoading,
+      acceleratorDiagnostics: isAcceleratorDiagnosticsLoading,
+      trainingLaunchDiagnostics: isTrainingLaunchDiagnosticsLoading,
+      namVersionInfo: isNamVersionInfoLoading
+    }
   )
 
   const trainingJobs = queue.filter(r => isActiveRuntime(r.status))
@@ -224,41 +234,10 @@ export default function Dashboard({ onNavigate }: DashboardProps): JSX.Element {
   }, [trainingJobs.length])
 
   useEffect(() => {
-    if (shouldAutoLoadResource(validation, isBackendValidationLoading, validationError)) {
-      void validateBackend()
-    }
-    if (shouldAutoLoadResource(acceleratorDiagnostics, isAcceleratorDiagnosticsLoading, acceleratorDiagnosticsError)) {
-      void loadAcceleratorDiagnostics()
-    }
-    if (shouldAutoLoadResource(trainingLaunchDiagnostics, isTrainingLaunchDiagnosticsLoading, trainingLaunchDiagnosticsError)) {
-      void loadTrainingLaunchDiagnostics()
-    }
-    if (shouldAutoLoadResource(namVersionInfo, isNamVersionInfoLoading, namVersionInfoError)) {
-      void loadNamVersionInfo()
-    }
     if (presets.length === 0) {
       void loadPresets()
     }
-  }, [
-    acceleratorDiagnostics,
-    acceleratorDiagnosticsError,
-    isAcceleratorDiagnosticsLoading,
-    isBackendValidationLoading,
-    isNamVersionInfoLoading,
-    isTrainingLaunchDiagnosticsLoading,
-    loadAcceleratorDiagnostics,
-    loadNamVersionInfo,
-    loadPresets,
-    loadTrainingLaunchDiagnostics,
-    namVersionInfo,
-    namVersionInfoError,
-    presets.length,
-    trainingLaunchDiagnostics,
-    trainingLaunchDiagnosticsError,
-    validation,
-    validationError,
-    validateBackend
-  ])
+  }, [loadPresets, presets.length])
 
   const stats = [
     { label: 'Drafts', count: draftCount, color: 'var(--text-steel)' },
