@@ -20,6 +20,7 @@ import { v4 as uuidv4 } from 'uuid'
 import {
   analyzeNamLatency,
   compareVersions,
+  detectNamVersion,
   inspectTorchRuntime,
   runNamFull,
   TorchRuntimeSummary,
@@ -122,7 +123,7 @@ interface KnownNamVersion {
 class A2DiagnosticsPendingError extends Error {
   constructor() {
     super(
-      `A2 training requires neural-amp-modeler ${MIN_A2_NAM_VERSION} or newer, but NAM-BOT has not confirmed the installed NAM version yet. Open Diagnostics or click Re-check All to verify this environment before training starts.`
+      `A2 training requires neural-amp-modeler ${MIN_A2_NAM_VERSION} or newer, but NAM-BOT could not read the installed NAM version. Open Diagnostics or click Re-check All to check this environment; the job starts once the version is confirmed.`
     )
     this.name = 'A2DiagnosticsPendingError'
   }
@@ -1769,7 +1770,7 @@ export class QueueManager extends EventEmitter {
     runtime.publishedModelPath = null
     runtime.logSummary = {
       latestTerminalLine: null,
-      latestStructuredLine: 'Waiting for Diagnostics to confirm NAM version'
+      latestStructuredLine: 'Waiting for Diagnostics to confirm the NAM version'
     }
     runtime.terminalProgress = {
       currentEpoch: 0,
@@ -1803,16 +1804,39 @@ export class QueueManager extends EventEmitter {
     }
   }
 
-  private async assertTrainingRequirements(jobSpec: JobSpec, settings: AppSettings, frozenPreset?: TrainingPresetFile): Promise<void> {
+  /**
+   * Diagnostics no longer run at launch, so a run looks up the NAM version itself the first
+   * time it needs one. Enqueue validation passes detect=false and never starts a probe.
+   */
+  private async resolveInstalledNamVersion(settings: AppSettings, detect: boolean): Promise<string | null> {
+    const settingsKey = buildBackendSettingsKey(settings)
+    if (this.knownNamVersion?.settingsKey === settingsKey && this.knownNamVersion.version) {
+      return this.knownNamVersion.version
+    }
+    if (!detect) {
+      return null
+    }
+
+    const version = await detectNamVersion(settings)
+    const settingsUnchanged = !this.settings || buildBackendSettingsKey(this.settings) === settingsKey
+    if (version && settingsUnchanged) {
+      this.knownNamVersion = { settingsKey, version }
+    }
+    return version
+  }
+
+  private async assertTrainingRequirements(
+    jobSpec: JobSpec,
+    settings: AppSettings,
+    frozenPreset?: TrainingPresetFile,
+    detectNamVersionIfUnknown = false
+  ): Promise<void> {
     const preset = frozenPreset ?? getTrainingPresetById(jobSpec.presetId)
     if (!isA2TrainingPreset(preset)) {
       return
     }
 
-    const settingsKey = buildBackendSettingsKey(settings)
-    const installedVersion = this.knownNamVersion?.settingsKey === settingsKey
-      ? this.knownNamVersion.version
-      : null
+    const installedVersion = await this.resolveInstalledNamVersion(settings, detectNamVersionIfUnknown)
     if (!installedVersion) {
       throw new A2DiagnosticsPendingError()
     }
@@ -1947,9 +1971,22 @@ export class QueueManager extends EventEmitter {
       return
     }
 
-    this.statistics.record([this.queue[index]])
+    const runtime = this.queue[index]
+    this.statistics.record([runtime])
     this.queue.splice(index, 1)
     this.emitQueueUpdate()
+    this.abortPreparationOfRemovedJobs([runtime])
+  }
+
+  /**
+   * The job the queue has picked stays 'queued' while its NAM version is read, so it can
+   * still be removed. Abort its preparation so runJob never launches training for it.
+   */
+  private abortPreparationOfRemovedJobs(removed: JobRuntimeState[]): void {
+    if (this.currentJob && removed.includes(this.currentJob)) {
+      log.info('Selected job was removed from the queue before training started:', this.currentJob.jobId)
+      this.activePreparationAbortController?.abort()
+    }
   }
 
   tagQueueItemBatch(jobId: string, batchId: string, batchSourceName: string): JobRuntimeState | null {
@@ -1990,15 +2027,18 @@ export class QueueManager extends EventEmitter {
       this.queue.splice(index, 0, runtime)
       throw error
     }
+    this.abortPreparationOfRemovedJobs([runtime])
     return cloneJobSpec(runtime.frozenJob)
   }
 
   unqueueAll(): JobSpec[] {
     const restoredDrafts: JobSpec[] = []
+    const removedRuntimes: JobRuntimeState[] = []
     const previousQueue = this.queue
     this.queue = this.queue.filter((runtime) => {
       if (QUEUED_JOB_STATUSES.includes(runtime.status)) {
         restoredDrafts.push(cloneJobSpec(runtime.frozenJob))
+        removedRuntimes.push(runtime)
         return false
       }
       return true
@@ -2009,6 +2049,7 @@ export class QueueManager extends EventEmitter {
       this.queue = previousQueue
       throw error
     }
+    this.abortPreparationOfRemovedJobs(removedRuntimes)
     return restoredDrafts
   }
 
@@ -2095,7 +2136,8 @@ export class QueueManager extends EventEmitter {
 
       // Check before preparing a workspace: a run that is blocked until Diagnostics
       // confirms NAM must not leave an empty workspace or repeat its notification.
-      await this.assertTrainingRequirements(jobSpec, runSettings, runtime.frozenPreset)
+      await this.assertTrainingRequirements(jobSpec, runSettings, runtime.frozenPreset, true)
+      preparationAbortController.signal.throwIfAborted()
 
       const workspaceId = uuidv4()
       const workspaceRoot = resolveWorkspaceRoot(runSettings)
@@ -2419,6 +2461,12 @@ export class QueueManager extends EventEmitter {
       }
       return 'completed'
     } catch (error) {
+      // Removed from the queue while its NAM version was being read: it is a draft again,
+      // so leave it untouched and let the queue move on to the next job.
+      if (!this.queue.includes(runtime)) {
+        return 'completed'
+      }
+
       if (isA2DiagnosticsPendingError(error)) {
         this.blockRuntimeForPendingA2Diagnostics(runtime, error.message)
         this.emitJobUpdate(runtime)

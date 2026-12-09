@@ -38,6 +38,8 @@ This document provides guidance for AI agents working on the NAM-BOT project.
 
 NAM-BOT is a desktop training front-end for Neural Amp Modeler (NAM). Built with Electron + electron-vite + React + TypeScript, it provides a modern UI for managing NAM training jobs with queueing, presets, and diagnostics.
 
+**Product principle:** NAM-BOT runs the whole training process itself. Prefer features that remove manual steps; don't propose ones that hand work back to the user, such as exporting a notebook for them to run elsewhere and then importing the result.
+
 **Tech Stack:**
 
 - Electron 42.x with electron-vite

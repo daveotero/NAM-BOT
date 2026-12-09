@@ -60,12 +60,23 @@ function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-export function shouldAutoLoadResource(
-  value: unknown,
+/**
+ * Diagnostics runs a check when it opens unless that check already ran this session.
+ * Results saved from an earlier session are shown meanwhile but do not count.
+ * A failed check is not retried automatically.
+ */
+export function shouldRunDiagnosticCheck(
+  checkedThisSession: boolean,
   loading: boolean,
   error: string | null
 ): boolean {
-  return value == null && !loading && error == null
+  return !checkedThisSession && !loading && error == null
+}
+
+export type DiagnosticResource = 'validation' | 'acceleratorDiagnostics' | 'trainingLaunchDiagnostics' | 'namVersionInfo'
+
+function createUncheckedDiagnostics(): Record<DiagnosticResource, boolean> {
+  return { validation: false, acceleratorDiagnostics: false, trainingLaunchDiagnostics: false, namVersionInfo: false }
 }
 
 export type BackendMode = 'conda-name' | 'conda-prefix'
@@ -235,6 +246,15 @@ export interface NamVersionInfo {
   publishedAt: string | null
   checkStatus: 'ok' | 'offline' | 'rate_limited' | 'error'
   errorMessage?: string
+  checkedAt?: string
+}
+
+/** The last results saved by the main process for the current backend and workspace. */
+export interface SavedDiagnostics {
+  validation: BackendValidationSummary | null
+  acceleratorDiagnostics: AcceleratorDiagnosticsSummary | null
+  trainingLaunchDiagnostics: TrainingLaunchDiagnosticsSummary | null
+  namVersionInfo: NamVersionInfo | null
 }
 
 export type PresetEditorMode = 'manual' | 'import'
@@ -306,6 +326,7 @@ interface AppState {
   acceleratorDiagnosticsError: string | null;
   trainingLaunchDiagnosticsError: string | null;
   namVersionInfoError: string | null;
+  diagnosticsCheckedThisSession: Record<DiagnosticResource, boolean>;
   settingsRevision: number;
   drafts: JobSpec[];
   queue: JobRuntimeState[];
@@ -332,6 +353,7 @@ interface AppState {
   loadSettings: () => Promise<void>
   saveSettings: (settings: AppSettings) => Promise<AppSettings>
   validateBackend: () => Promise<void>
+  loadSavedDiagnostics: () => Promise<void>
   loadAcceleratorDiagnostics: () => Promise<void>
   loadTrainingLaunchDiagnostics: () => Promise<void>
   loadNamVersionInfo: () => Promise<void>
@@ -370,6 +392,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   acceleratorDiagnosticsError: null,
   trainingLaunchDiagnosticsError: null,
   namVersionInfoError: null,
+  diagnosticsCheckedThisSession: createUncheckedDiagnostics(),
   settingsRevision: 0,
   drafts: [],
   queue: [],
@@ -378,12 +401,24 @@ export const useAppStore = create<AppState>((set, get) => ({
   setValidation: (validation) => {
     const { settings, isSettingsSaving } = get()
     if (!settings || isSettingsSaving || validation.settingsKey !== buildBackendSettingsKey(settings)) return
-    set({ validation, validationError: null })
+    set((state) => ({ validation, validationError: null, diagnosticsCheckedThisSession: { ...state.diagnosticsCheckedThisSession, validation: true } }))
   },
-  setAcceleratorDiagnostics: (acceleratorDiagnostics) => set({ acceleratorDiagnostics, acceleratorDiagnosticsError: null }),
-  setTrainingLaunchDiagnostics: (trainingLaunchDiagnostics) => set({ trainingLaunchDiagnostics, trainingLaunchDiagnosticsError: null }),
+  setAcceleratorDiagnostics: (acceleratorDiagnostics) => set((state) => ({
+    acceleratorDiagnostics,
+    acceleratorDiagnosticsError: null,
+    diagnosticsCheckedThisSession: { ...state.diagnosticsCheckedThisSession, acceleratorDiagnostics: true }
+  })),
+  setTrainingLaunchDiagnostics: (trainingLaunchDiagnostics) => set((state) => ({
+    trainingLaunchDiagnostics,
+    trainingLaunchDiagnosticsError: null,
+    diagnosticsCheckedThisSession: { ...state.diagnosticsCheckedThisSession, trainingLaunchDiagnostics: true }
+  })),
   setCondaDiscovery: (condaDiscovery) => set({ condaDiscovery }),
-  setNamVersionInfo: (namVersionInfo) => set({ namVersionInfo, namVersionInfoError: null }),
+  setNamVersionInfo: (namVersionInfo) => set((state) => ({
+    namVersionInfo,
+    namVersionInfoError: null,
+    diagnosticsCheckedThisSession: { ...state.diagnosticsCheckedThisSession, namVersionInfo: namVersionInfo !== null }
+  })),
   setUpdateStatus: (updateStatus) => set({ updateStatus }),
   setPresets: (presets) => set({ presets: sortPresets(presets) }),
   setPresetEditorSession: (presetEditorSession) => set({ presetEditorSession }),
@@ -433,7 +468,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           validationError: null,
           acceleratorDiagnosticsError: null,
           trainingLaunchDiagnosticsError: null,
-          namVersionInfoError: null
+          namVersionInfoError: null,
+          diagnosticsCheckedThisSession: createUncheckedDiagnostics()
         }
       })
       return savedSettings
@@ -455,7 +491,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const validation = await window.namBot.settings.validate() as BackendValidationSummary
       if (get().settingsRevision === revision) {
-        set({ validation })
+        set((state) => ({ validation, diagnosticsCheckedThisSession: { ...state.diagnosticsCheckedThisSession, validation: true } }))
       }
     } catch (error) {
       console.error('Failed to validate backend:', error)
@@ -464,6 +500,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     } finally {
       set({ isBackendValidationLoading: false })
+    }
+  },
+
+  loadSavedDiagnostics: async () => {
+    const revision = get().settingsRevision
+    try {
+      const saved = await window.namBot.settings.getSavedDiagnostics() as SavedDiagnostics
+      if (get().settingsRevision !== revision) return
+      // A check that already finished this session is newer than anything saved.
+      set((state) => ({
+        validation: state.validation ?? saved.validation,
+        acceleratorDiagnostics: state.acceleratorDiagnostics ?? saved.acceleratorDiagnostics,
+        trainingLaunchDiagnostics: state.trainingLaunchDiagnostics ?? saved.trainingLaunchDiagnostics,
+        namVersionInfo: state.namVersionInfo ?? saved.namVersionInfo
+      }))
+    } catch (error) {
+      console.error('Failed to load saved diagnostics:', error)
     }
   },
 
@@ -477,7 +530,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const acceleratorDiagnostics =
         await window.namBot.settings.getAcceleratorDiagnostics() as AcceleratorDiagnosticsSummary
       if (get().settingsRevision === revision) {
-        set({ acceleratorDiagnostics })
+        set((state) => ({ acceleratorDiagnostics, diagnosticsCheckedThisSession: { ...state.diagnosticsCheckedThisSession, acceleratorDiagnostics: true } }))
       }
     } catch (error) {
       console.error('Failed to load accelerator diagnostics:', error)
@@ -499,7 +552,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const trainingLaunchDiagnostics =
         await window.namBot.settings.getTrainingLaunchDiagnostics() as TrainingLaunchDiagnosticsSummary
       if (get().settingsRevision === revision) {
-        set({ trainingLaunchDiagnostics })
+        set((state) => ({ trainingLaunchDiagnostics, diagnosticsCheckedThisSession: { ...state.diagnosticsCheckedThisSession, trainingLaunchDiagnostics: true } }))
       }
     } catch (error) {
       console.error('Failed to load training launch diagnostics:', error)
@@ -520,7 +573,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const namVersionInfo = await window.namBot.settings.getNamVersionInfo() as NamVersionInfo
       if (get().settingsRevision === revision) {
-        set({ namVersionInfo })
+        set((state) => ({ namVersionInfo, diagnosticsCheckedThisSession: { ...state.diagnosticsCheckedThisSession, namVersionInfo: true } }))
       }
     } catch (error) {
       console.error('Failed to load NAM version info:', error)

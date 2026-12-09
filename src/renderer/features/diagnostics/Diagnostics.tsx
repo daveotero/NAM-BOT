@@ -8,7 +8,7 @@ import {
   NamVersionInfo,
   TrainingLaunchCheckResult,
   TrainingLaunchDiagnosticsSummary,
-  shouldAutoLoadResource,
+  shouldRunDiagnosticCheck,
   useAppStore
 } from '../../state/store'
 import { MIN_A2_NAM_VERSION } from '../../state/types'
@@ -1037,7 +1037,7 @@ function getSummaryTiles(
       detail: namVersionInfo?.checkStatus === 'ok'
         ? `${namVersionInfo.installedVersion ? `Installed ${namVersionInfo.installedVersion}` : 'Not detected in the selected environment'}; latest ${namVersionInfo.latestVersion ?? 'unknown'}. A2 training requires ${MIN_A2_NAM_VERSION}+.`
         : namVersionInfo?.errorMessage ?? 'Waiting for version check.',
-      checkedAt: null
+      checkedAt: namVersionInfo?.checkedAt ?? null
     }
   ]
 }
@@ -1380,6 +1380,7 @@ export default function Diagnostics() {
   const acceleratorDiagnosticsError = useAppStore((state) => state.acceleratorDiagnosticsError)
   const trainingLaunchDiagnosticsError = useAppStore((state) => state.trainingLaunchDiagnosticsError)
   const namVersionInfoError = useAppStore((state) => state.namVersionInfoError)
+  const checkedThisSession = useAppStore((state) => state.diagnosticsCheckedThisSession)
   const loadSettings = useAppStore((state) => state.loadSettings)
   const validateBackend = useAppStore((state) => state.validateBackend)
   const loadAcceleratorDiagnostics = useAppStore((state) => state.loadAcceleratorDiagnostics)
@@ -1412,21 +1413,23 @@ export default function Diagnostics() {
     if (!settings && !isLoading) {
       void loadSettings()
     }
-    if (shouldAutoLoadResource(validation, isBackendValidationLoading, validationError)) {
+    // Opening Diagnostics asks for current answers: saved results from an earlier
+    // session stay visible while each check that has not run this session refreshes.
+    if (shouldRunDiagnosticCheck(checkedThisSession.validation, isBackendValidationLoading, validationError)) {
       void validateBackend()
     }
-    if (shouldAutoLoadResource(acceleratorDiagnostics, isAcceleratorDiagnosticsLoading, acceleratorDiagnosticsError)) {
+    if (shouldRunDiagnosticCheck(checkedThisSession.acceleratorDiagnostics, isAcceleratorDiagnosticsLoading, acceleratorDiagnosticsError)) {
       void loadAcceleratorDiagnostics()
     }
-    if (shouldAutoLoadResource(trainingLaunchDiagnostics, isTrainingLaunchDiagnosticsLoading, trainingLaunchDiagnosticsError)) {
+    if (shouldRunDiagnosticCheck(checkedThisSession.trainingLaunchDiagnostics, isTrainingLaunchDiagnosticsLoading, trainingLaunchDiagnosticsError)) {
       void loadTrainingLaunchDiagnostics()
     }
-    if (shouldAutoLoadResource(namVersionInfo, isNamVersionInfoLoading, namVersionInfoError)) {
+    if (shouldRunDiagnosticCheck(checkedThisSession.namVersionInfo, isNamVersionInfoLoading, namVersionInfoError)) {
       void loadNamVersionInfo()
     }
   }, [
-    acceleratorDiagnostics,
     acceleratorDiagnosticsError,
+    checkedThisSession,
     isAcceleratorDiagnosticsLoading,
     isBackendValidationLoading,
     isLoading,
@@ -1436,12 +1439,9 @@ export default function Diagnostics() {
     loadNamVersionInfo,
     loadSettings,
     loadTrainingLaunchDiagnostics,
-    namVersionInfo,
     namVersionInfoError,
     settings,
-    trainingLaunchDiagnostics,
     trainingLaunchDiagnosticsError,
-    validation,
     validationError,
     validateBackend
   ])

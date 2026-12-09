@@ -28,6 +28,7 @@ export function installDesktopSmokeIpc(): void {
   }
   const fixtures: Record<string, unknown> = {
     'settings:detectConda': { found: false, executablePath: null, source: null },
+    'settings:getSavedDiagnostics': { validation: null, acceleratorDiagnostics: null, trainingLaunchDiagnostics: null, namVersionInfo: null },
     'settings:validate': validation,
     'settings:getAcceleratorDiagnostics': accelerator,
     'settings:getTrainingLaunchDiagnostics': launch,

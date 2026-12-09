@@ -59,6 +59,7 @@ function AppShell() {
   const loadSettings = useAppStore((state) => state.loadSettings)
   const loadPresets = useAppStore((state) => state.loadPresets)
   const detectConda = useAppStore((state) => state.detectConda)
+  const loadSavedDiagnostics = useAppStore((state) => state.loadSavedDiagnostics)
   const loadUpdateStatus = useAppStore((state) => state.loadUpdateStatus)
   const setValidation = useAppStore((state) => state.setValidation)
   const setUpdateStatus = useAppStore((state) => state.setUpdateStatus)
@@ -147,12 +148,14 @@ function AppShell() {
       if (mounted) setCommandsReady(true)
     })
     void detectConda()
+    // Show the last diagnostic results; the checks themselves run from Diagnostics or a job.
+    void loadSavedDiagnostics()
     void loadJobs()
     void loadUpdateStatus()
     
     const unsub = subscribeToJobEvents()
     return () => { mounted = false; unsub() }
-  }, [detectConda, loadSettings, loadPresets, loadJobs, loadUpdateStatus, subscribeToJobEvents])
+  }, [detectConda, loadSavedDiagnostics, loadSettings, loadPresets, loadJobs, loadUpdateStatus, subscribeToJobEvents])
 
   useEffect(() => {
     return window.namBot.events.onBackendValidationUpdated((summary: unknown) => {

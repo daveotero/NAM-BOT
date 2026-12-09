@@ -169,7 +169,7 @@ Return to NAM-BOT and [connect this environment in Settings](#connect-an-existin
 
 ## Check Diagnostics
 
-Open **Diagnostics**. Checks load automatically; choose **Re-check All** after changing an environment or installing packages.
+Open **Diagnostics**. Opening it runs the checks; choose **Re-check All** after changing an environment or installing packages.
 
 ![Diagnostics showing Backend, Accelerator, Training Launch, and NAM Version checks passing](./screenshots/diagnostics.png)
 

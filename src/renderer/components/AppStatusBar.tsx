@@ -2,6 +2,7 @@ import { memo, type JSX } from 'react'
 import { useAppStore } from '../state/store'
 import { getProgressPercent, isActiveRuntime } from '../features/jobs/job-helpers'
 import { getTitleBarActivity } from './title-bar-state'
+import { formatCheckedAt } from './DiagnosticSummaryCard'
 
 interface AppStatusBarProps {
   onNavigate: (path: string) => void
@@ -18,17 +19,20 @@ function AppStatusBar({ onNavigate }: AppStatusBarProps): JSX.Element {
   const percent = active ? getProgressPercent(active) : null
   const activity = getTitleBarActivity(queue, control)
   const backendLabel = checking ? 'Checking backend' : validation ? validation.overallOk ? 'Backend ready' : 'Backend needs attention' : 'Backend not checked'
+  // At launch these are the last saved results, so the tooltip says how old they are.
+  const backendTitle = !checking && validation ? `${backendLabel} (checked ${formatCheckedAt(validation.checkedAt)})` : backendLabel
+  const acceleratorTitle = accelerator?.checkedAt ? `checked ${formatCheckedAt(accelerator.checkedAt)}` : undefined
   const acceleratorLabel = accelerator?.status === 'ready' ? 'GPU ready'
     : accelerator?.status === 'cpu_only' ? 'CPU mode'
     : !accelerator || accelerator.status === 'not_checked' ? 'Accelerator not checked' : 'Check accelerator'
 
   return (
     <footer className="app-status-bar" aria-label="Application status">
-      <button className="status-backend" onClick={() => onNavigate('/diagnostics')} title={backendLabel}>
+      <button className="status-backend" onClick={() => onNavigate('/diagnostics')} title={backendTitle}>
         <span className="status-led" data-tone={checking || !validation ? 'muted' : validation.overallOk ? 'ready' : 'warning'} aria-hidden="true" />
         {backendLabel}
       </button>
-      <button className="status-accelerator" onClick={() => onNavigate('/diagnostics')}>{acceleratorLabel}</button>
+      <button className="status-accelerator" onClick={() => onNavigate('/diagnostics')} title={acceleratorTitle}>{acceleratorLabel}</button>
       <button className="status-current-job" onClick={() => onNavigate('/jobs')} title={active ? `${activity}: ${active.jobName}` : activity}>
         <span className="status-activity" role="status" aria-live="polite" aria-atomic="true">{activity}</span>
         {active && <span className="status-job-name">{active.jobName}</span>}

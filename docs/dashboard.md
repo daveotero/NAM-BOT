@@ -56,8 +56,8 @@ If the record file is damaged, NAM-BOT restores its backup copy. If neither copy
 
 ## Check environment health
 
-The four **Diagnostics** tiles summarize Backend, Accelerator, Training Launch, and NAM Version. Missing results load in the background. **PASS** means a check is ready, **CHECK** needs attention, **FAIL** reports a failed check, and **SKIP** means a result is not yet available.
+The four **Diagnostics** tiles summarize Backend, Accelerator, Training Launch, and NAM Version. The Dashboard does not run these checks. Each check starts Conda and Python, so at launch the tiles show the last saved results, with the date they were checked. **PASS** means a check is ready, **CHECK** needs attention, **FAIL** reports a failed check, and **SKIP** means there is no result yet. A tile reads **Not checked** until a check has run for the current environment.
 
-Choose **Open diagnostics** for repair steps, fresh checks, and troubleshooting exports. The [Diagnostics guide](diagnostics.md) explains what each check covers.
+Choose **Open diagnostics** for repair steps, fresh checks, and troubleshooting exports. Opening it runs any check that has not run this session. The [Diagnostics guide](diagnostics.md) explains what each check covers.
 
 The bottom status bar stays available throughout the app. Its backend and accelerator items open Diagnostics; its current job and queue items open Jobs.
