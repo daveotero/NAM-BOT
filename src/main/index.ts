@@ -20,6 +20,7 @@ import { setupJobIpcHandlers } from './ipc/jobs'
 import { setupPresetIpcHandlers } from './ipc/presets'
 import { setupLogsIpcHandlers } from './ipc/logs'
 import { checkForUpdatesNow, checkForUpdatesOnStartup, setupUpdateIpcHandlers } from './ipc/updates'
+import { COLAB_CRASH_TIMEOUT_MS, createColabQuitGate, initializeColab, isPendingSignInUrl, needsColabShutdown, setupColabIpcHandlers, shutdownColab } from './ipc/colab'
 import { getQueueManager } from './jobs/queueManager'
 import type { JobRuntimeState, JobStatus } from './types/jobs'
 import { installApplicationMenu } from './shell/appMenu'
@@ -66,12 +67,19 @@ log.info(`Version: ${app.getVersion()}`)
 log.info(`User data path: ${userDataPath}`)
 log.info(`Is dev: ${isDev}`)
 
+let crashing = false
 process.on('uncaughtException', (error) => {
   log.error('Uncaught Exception:', error)
+  if (crashing) return
+  crashing = true
   getQueueManager().shutdownSync('unexpected error')
   stopTrainingPowerSaveBlocker()
-  dialog.showErrorBox('Unexpected Error', `An unexpected error occurred:\n${error.message}`)
-  app.exit(1)
+  // The error box blocks the event loop and app.exit skips will-quit, so the Colab runtime
+  // is released (or the time limit passes) before either.
+  void shutdownColab(COLAB_CRASH_TIMEOUT_MS).finally(() => {
+    dialog.showErrorBox('Unexpected Error', `An unexpected error occurred:\n${error.message}`)
+    app.exit(1)
+  })
 })
 
 process.on('unhandledRejection', (reason) => {
@@ -421,7 +429,7 @@ function createWindow(): void {
   })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    if (isTrustedExternalUrl(details.url)) {
+    if (isTrustedExternalUrl(details.url) || isPendingSignInUrl(details.url)) {
       void shell.openExternal(new URL(details.url).toString())
     } else {
       log.warn('Blocked untrusted or malformed external URL:', details.url)
@@ -473,12 +481,18 @@ app.whenReady().then(() => {
   if (!ownsInstance) return
   log.info('App ready')
   
+  // Colab comes first: the app must be ready (token encryption), and the job queue, built while
+  // its IPC handlers are set up, reaches the service and the saved sign-in as it loads.
+  initializeColab()
+
   // Setup IPC handlers
   setupIpcHandlers()
   setupJobIpcHandlers()
   setupPresetIpcHandlers()
   setupLogsIpcHandlers()
   setupUpdateIpcHandlers()
+  setupColabIpcHandlers()
+
   installDesktopSmokeIpc()
   setupRendererErrorLogging()
   setupWindowShellIpc(() => mainWindow)
@@ -544,8 +558,23 @@ app.on('window-all-closed', () => {
 
 app.on('second-instance', focusMainWindow)
 app.on('before-quit', guardQuit)
-app.on('will-quit', () => {
-  getQueueManager().shutdownSync('app shutdown')
-  stopTrainingPowerSaveBlocker()
+// Releasing the Colab runtime is a network call, so the first will-quit is held (for a few
+// seconds at most) while the service shuts down; it then quits again and passes straight through.
+const colabQuitGate = createColabQuitGate({
+  needsShutdown: needsColabShutdown,
+  shutdown: () => shutdownColab(),
+  quit: () => app.quit()
+})
+let localShutdownDone = false
+app.on('will-quit', (event) => {
+  if (!localShutdownDone) {
+    localShutdownDone = true
+    getQueueManager().shutdownSync('app shutdown')
+    stopTrainingPowerSaveBlocker()
+  }
+  if (!colabQuitGate(event)) {
+    log.info('Waiting for the Colab session to shut down before quitting...')
+    return
+  }
   log.info('=== NAM-BOT SHUTTING DOWN ===')
 })
