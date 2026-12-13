@@ -23,6 +23,7 @@ export {
   getPresetArchitectureVersion,
   isA2TrainingPreset,
   normalizeJobSpec,
+  normalizeJobTrainingTarget,
   normalizeNamMetadata,
   normalizeTrainingPreset,
   slugifyPresetName
@@ -32,7 +33,10 @@ export type {
   ArchitectureSize,
   ImportedPresetResult,
   JobCheckpointSummary,
+  JobColabGuidance,
+  JobColabState,
   JobDeviceSummary,
+  JobTrainingTarget,
   JobLatencyAlignmentStatus,
   JobLatencyAlignmentSummary,
   JobLogSummary,

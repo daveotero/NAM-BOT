@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto'
 import { closeSync, openSync, readSync, statSync, writeFileSync } from 'fs'
 import log from 'electron-log/main'
 import { ColabApiClient, ColabConnectionInfo } from './colab-api'
+import { BufferedResponse, DEFAULT_TRANSPORT_TIMEOUTS, fetchBuffered, NetworkTimeoutError, TransportTimeouts } from './network'
 import { createUpgradeWebSocket } from './websocket-client'
 
 const PROXY_TOKEN_HEADER = 'X-Colab-Runtime-Proxy-Token'
@@ -85,17 +86,9 @@ export interface HeaderWebSocket {
 
 export type HeaderWebSocketFactory = (url: string, headers: Record<string, string>) => HeaderWebSocket
 
-// Node's built-in (undici) WebSocket accepts request headers as a non-standard init option,
-// but in the spike it dropped Colab kernel channels with close 1006 (internal TypeError) right
-// after the first output frames. Kept for comparison; the default is createUpgradeWebSocket.
-export const createNodeWebSocket: HeaderWebSocketFactory = (url, headers) => {
-  const ctor: unknown = Reflect.get(globalThis, 'WebSocket')
-  if (typeof ctor !== 'function') {
-    throw new Error('This Node runtime has no built-in WebSocket')
-  }
-  const socket: HeaderWebSocket = Reflect.construct(ctor, [url, { headers }])
-  return socket
-}
+// The factory is createUpgradeWebSocket (websocket-client.ts). Node's built-in (undici)
+// WebSocket also accepts request headers, but in the spike it dropped Colab kernel channels
+// with close 1006 (an internal TypeError) right after the first output frames.
 
 export type KernelEvent =
   | { kind: 'stream'; name: string; text: string }
@@ -181,29 +174,40 @@ export class KernelConnectionLostError extends Error {
 }
 
 export class JupyterRuntimeClient {
+  private readonly timeouts: TransportTimeouts
+
   constructor(
     private readonly connection: RuntimeConnectionProvider,
-    private readonly createSocket: HeaderWebSocketFactory = createUpgradeWebSocket
-  ) {}
+    private readonly createSocket: HeaderWebSocketFactory = createUpgradeWebSocket,
+    timeouts: Partial<TransportTimeouts> = {}
+  ) {
+    this.timeouts = { ...DEFAULT_TRANSPORT_TIMEOUTS, ...timeouts }
+  }
 
-  private async fetchRuntime(path: string, init?: RequestInit, attempt = 0): Promise<Response> {
+  /** One request to the runtime's Jupyter server, answered in full within timeoutMs or failed. */
+  private async fetchRuntime(path: string, timeoutMs: number, init?: RequestInit, attempt = 0): Promise<BufferedResponse> {
     const info = await this.connection.get(attempt > 0)
     const headers = new Headers(init?.headers)
     headers.set(PROXY_TOKEN_HEADER, info.token)
-    const response = await fetch(`${info.url.replace(/\/$/, '')}/${path}`, { ...init, headers })
+    const response = await fetchBuffered(`${info.url.replace(/\/$/, '')}/${path}`, { ...init, headers }, timeoutMs,
+      `${init?.method ?? 'GET'} ${path.split('?')[0]} on the Colab runtime`)
     // An expired or missing proxy token shows up as 404 (sometimes 401/403); refresh once.
     if ((response.status === 401 || response.status === 403 || response.status === 404) && attempt === 0 && path.startsWith('api/kernels')) {
-      return await this.fetchRuntime(path, init, 1)
+      return await this.fetchRuntime(path, timeoutMs, init, 1)
     }
     return response
   }
 
-  private async expectOk(response: Response, what: string): Promise<Response> {
+  private expectOk(response: BufferedResponse, what: string): BufferedResponse {
     if (!response.ok) {
-      const detail = (await response.text().catch(() => '')).slice(0, 300)
+      const detail = response.bytes.toString('utf8').slice(0, 300)
       throw new Error(`${what} failed with HTTP ${response.status}${detail ? `: ${detail}` : ''}`)
     }
     return response
+  }
+
+  private parseJson(response: BufferedResponse): unknown {
+    return JSON.parse(response.bytes.toString('utf8'))
   }
 
   async waitForServer(timeoutMs = 5 * 60 * 1000): Promise<void> {
@@ -211,9 +215,8 @@ export class JupyterRuntimeClient {
     let lastStatus = 0
     while (Date.now() < deadline) {
       try {
-        const response = await this.fetchRuntime('api')
+        const response = await this.fetchRuntime('api', this.timeouts.controlMs)
         lastStatus = response.status
-        await response.arrayBuffer()
         if (response.ok) {
           return
         }
@@ -229,25 +232,24 @@ export class JupyterRuntimeClient {
     const segments = path.split('/').filter((segment) => segment.length > 0)
     for (let index = 1; index <= segments.length; index += 1) {
       const prefix = segments.slice(0, index).join('/')
-      const existing = await this.fetchRuntime(`api/contents/${encodeContentsPath(prefix)}?content=0`)
-      await existing.arrayBuffer()
+      const existing = await this.fetchRuntime(`api/contents/${encodeContentsPath(prefix)}?content=0`, this.timeouts.contentsMs)
       if (existing.ok) {
         continue
       }
-      await this.expectOk(await this.fetchRuntime(`api/contents/${encodeContentsPath(prefix)}`, {
+      this.expectOk(await this.fetchRuntime(`api/contents/${encodeContentsPath(prefix)}`, this.timeouts.contentsMs, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type: 'directory' })
-      }), `Creating remote folder ${prefix}`).then((response) => response.arrayBuffer())
+      }), `Creating remote folder ${prefix}`)
     }
   }
 
   async uploadText(remotePath: string, text: string): Promise<void> {
-    await this.expectOk(await this.fetchRuntime(`api/contents/${encodeContentsPath(remotePath)}`, {
+    this.expectOk(await this.fetchRuntime(`api/contents/${encodeContentsPath(remotePath)}`, this.timeouts.contentsMs, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: 'file', format: 'text', content: text })
-    }), `Uploading ${remotePath}`).then((response) => response.arrayBuffer())
+    }), `Uploading ${remotePath}`)
   }
 
   async uploadFile(localPath: string, remotePath: string, onProgress?: (sentBytes: number, totalBytes: number) => void): Promise<void> {
@@ -262,11 +264,12 @@ export class JupyterRuntimeClient {
         if (piece.chunk !== null) {
           body.chunk = piece.chunk
         }
-        await this.expectOk(await this.fetchRuntime(`api/contents/${encodeContentsPath(remotePath)}`, {
+        // The limit is per piece (at most 16 MB), so a large capture is not cut off for being large.
+        this.expectOk(await this.fetchRuntime(`api/contents/${encodeContentsPath(remotePath)}`, this.timeouts.uploadChunkMs, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body)
-        }), `Uploading ${remotePath}`).then((response) => response.arrayBuffer())
+        }), `Uploading ${remotePath}`)
         onProgress?.(piece.end, totalBytes)
       }
     } finally {
@@ -275,18 +278,16 @@ export class JupyterRuntimeClient {
   }
 
   async stat(remotePath: string): Promise<ContentsEntry | null> {
-    const response = await this.fetchRuntime(`api/contents/${encodeContentsPath(remotePath)}?content=0`)
+    const response = await this.fetchRuntime(`api/contents/${encodeContentsPath(remotePath)}?content=0`, this.timeouts.contentsMs)
     if (response.status === 404) {
-      await response.arrayBuffer()
       return null
     }
-    const payload: unknown = await (await this.expectOk(response, `Reading ${remotePath}`)).json()
-    return parseContentsEntry(payload)
+    return parseContentsEntry(this.parseJson(this.expectOk(response, `Reading ${remotePath}`)))
   }
 
   async listDirectory(remotePath: string): Promise<ContentsEntry[]> {
-    const response = await this.expectOk(await this.fetchRuntime(`api/contents/${encodeContentsPath(remotePath)}?content=1`), `Listing ${remotePath}`)
-    const payload: unknown = await response.json()
+    const response = this.expectOk(await this.fetchRuntime(`api/contents/${encodeContentsPath(remotePath)}?content=1`, this.timeouts.contentsMs), `Listing ${remotePath}`)
+    const payload = this.parseJson(response)
     const entries = isRecord(payload) && Array.isArray(payload.content) ? payload.content : []
     return entries.flatMap((entry): ContentsEntry[] => {
       const parsed = parseContentsEntry(entry)
@@ -295,39 +296,36 @@ export class JupyterRuntimeClient {
   }
 
   async downloadFile(remotePath: string, localPath: string): Promise<number> {
-    const response = await this.expectOk(await this.fetchRuntime(`files/${encodeContentsPath(remotePath)}`), `Downloading ${remotePath}`)
-    // Results (.nam, plots, JSON) are a few MB at most, so buffering is fine here.
-    const bytes = Buffer.from(await response.arrayBuffer())
-    writeFileSync(localPath, bytes)
-    return bytes.length
+    // Results (.nam, plots, JSON) and checkpoints are a few MB each, so buffering is fine here.
+    const response = this.expectOk(await this.fetchRuntime(`files/${encodeContentsPath(remotePath)}`, this.timeouts.downloadMs), `Downloading ${remotePath}`)
+    writeFileSync(localPath, response.bytes)
+    return response.bytes.length
   }
 
   // Returns bytes from offset onward, or null if the file does not exist yet.
   async readFrom(remotePath: string, offset: number): Promise<Buffer | null> {
-    const response = await this.fetchRuntime(`files/${encodeContentsPath(remotePath)}`, {
+    const response = await this.fetchRuntime(`files/${encodeContentsPath(remotePath)}`, this.timeouts.readMs, {
       headers: offset > 0 ? { Range: `bytes=${offset}-` } : {}
     })
     if (response.status === 404) {
-      await response.arrayBuffer()
       return null
     }
     if (response.status === 416) {
-      await response.arrayBuffer()
       return Buffer.alloc(0)
     }
-    const bytes = Buffer.from(await (await this.expectOk(response, `Reading ${remotePath}`)).arrayBuffer())
+    const bytes = this.expectOk(response, `Reading ${remotePath}`).bytes
     // A server that ignores Range sends the whole file.
     return response.status === 206 || offset === 0 ? bytes : bytes.subarray(offset)
   }
 
   async createKernel(): Promise<string> {
     // Colab rejects some kernelspec names; omitting the name selects Python 3.
-    const response = await this.expectOk(await this.fetchRuntime('api/kernels', {
+    const response = this.expectOk(await this.fetchRuntime('api/kernels', this.timeouts.createKernelMs, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({})
     }), 'Starting a Jupyter kernel')
-    const payload: unknown = await response.json()
+    const payload = this.parseJson(response)
     if (!isRecord(payload) || typeof payload.id !== 'string') {
       throw new Error('Jupyter did not return a kernel id')
     }
@@ -335,28 +333,29 @@ export class JupyterRuntimeClient {
   }
 
   async getKernelState(kernelId: string): Promise<string | null> {
-    const response = await this.fetchRuntime(`api/kernels/${kernelId}`)
+    const response = await this.fetchRuntime(`api/kernels/${kernelId}`, this.timeouts.controlMs)
     if (!response.ok) {
-      await response.arrayBuffer()
       return null
     }
-    const payload: unknown = await response.json()
+    const payload = this.parseJson(response)
     return isRecord(payload) && typeof payload.execution_state === 'string' ? payload.execution_state : null
   }
 
   async interruptKernel(kernelId: string): Promise<void> {
-    const response = await this.fetchRuntime(`api/kernels/${kernelId}/interrupt`, { method: 'POST' })
-    await response.arrayBuffer()
+    await this.fetchRuntime(`api/kernels/${kernelId}/interrupt`, this.timeouts.controlMs, { method: 'POST' })
   }
 
   async deleteKernel(kernelId: string): Promise<void> {
-    const response = await this.fetchRuntime(`api/kernels/${kernelId}`, { method: 'DELETE' })
-    await response.arrayBuffer()
+    await this.fetchRuntime(`api/kernels/${kernelId}`, this.timeouts.controlMs, { method: 'DELETE' })
   }
 
   // Keeps one passive kernel-channel websocket attached (reconnecting after drops) until the
   // signal aborts. Colab appears to treat a runtime with no attached client as abandoned.
-  async holdConnection(kernelId: string, signal: AbortSignal, onEvent?: (message: string) => void): Promise<{ connects: number; drops: number }> {
+  async holdConnection(
+    kernelId: string,
+    signal: AbortSignal,
+    onEvent?: (message: string, kind?: 'connected' | 'closed' | 'failed') => void
+  ): Promise<{ connects: number; drops: number }> {
     let connects = 0
     let drops = 0
     while (!signal.aborted) {
@@ -372,19 +371,19 @@ export class JupyterRuntimeClient {
           signal.addEventListener('abort', stop, { once: true })
           socket.addEventListener('open', () => {
             connects += 1
-            onEvent?.(`keepalive websocket connected (#${connects})`)
+            onEvent?.(`keepalive websocket connected (#${connects})`, 'connected')
           })
           socket.addEventListener('close', (event) => {
             signal.removeEventListener('abort', stop)
             if (!signal.aborted) {
               drops += 1
-              onEvent?.(`keepalive websocket closed (code ${String(event.code ?? 'unknown')}${event.reason ? `: ${event.reason}` : ''})`)
+              onEvent?.(`keepalive websocket closed (code ${String(event.code ?? 'unknown')}${event.reason ? `: ${event.reason}` : ''})`, 'closed')
             }
             resolve()
           })
         })
       } catch (error) {
-        onEvent?.(`keepalive websocket failed: ${error instanceof Error ? error.message : String(error)}`)
+        onEvent?.(`keepalive websocket failed: ${error instanceof Error ? error.message : String(error)}`, 'failed')
       }
       if (!signal.aborted) {
         await new Promise((resolve) => setTimeout(resolve, 5_000))
@@ -414,11 +413,16 @@ export class JupyterRuntimeClient {
       const timeout = options?.timeoutMs ? setTimeout(() => {
         finish(new Error(`Remote execution timed out after ${Math.round((options.timeoutMs ?? 0) / 1000)}s`))
       }, options.timeoutMs) : null
+      // The cell may run for hours, but its connection must open promptly or the job is stuck.
+      const openTimeout = setTimeout(() => {
+        finish(new NetworkTimeoutError('Opening the kernel connection on the Colab runtime', this.timeouts.socketOpenMs))
+      }, this.timeouts.socketOpenMs)
 
       const finish = (error?: Error): void => {
         if (settled) return
         settled = true
         if (timeout) clearTimeout(timeout)
+        clearTimeout(openTimeout)
         options?.signal?.removeEventListener('abort', handleAbort)
         try { socket.close() } catch { /* already closed */ }
         if (error) {
@@ -434,6 +438,7 @@ export class JupyterRuntimeClient {
       options?.signal?.addEventListener('abort', handleAbort, { once: true })
 
       socket.addEventListener('open', () => {
+        clearTimeout(openTimeout)
         hooks.onOpen?.()
         socket.send(buildExecuteRequest(code, msgId, sessionId))
       })

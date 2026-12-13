@@ -1,6 +1,7 @@
 // Thin client for the Colab REST API (v1beta runtimes/specs/subscription, v1 operations).
 import { randomUUID } from 'crypto'
 import log from 'electron-log/main'
+import { COLAB_API_TIMEOUT_MS, fetchBuffered } from './network'
 
 const API_ROOT = 'https://colaboratory.googleapis.com'
 
@@ -149,25 +150,31 @@ export function createRuntimeId(): string {
 }
 
 export class ColabApiClient {
-  constructor(private readonly getAccessToken: () => Promise<string>) {}
+  constructor(
+    private readonly getAccessToken: () => Promise<string>,
+    /** Every call is a small JSON exchange; a stalled one fails as a network problem after this long. */
+    private readonly timeoutMs: number = COLAB_API_TIMEOUT_MS
+  ) {}
 
   private async request(method: string, path: string, body?: unknown): Promise<unknown> {
     const accessToken = await this.getAccessToken()
-    const response = await fetch(`${API_ROOT}/${path}`, {
+    const response = await fetchBuffered(`${API_ROOT}/${path}`, {
       method,
       headers: {
         Authorization: `Bearer ${accessToken}`,
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
       },
       body: body === undefined ? undefined : JSON.stringify(body)
-    })
-    const text = await response.text()
+    }, this.timeoutMs, `Colab API ${method} ${path.split('?')[0]}`)
+    const text = response.bytes.toString('utf8')
     const payload: unknown = text.length > 0 ? JSON.parse(text) : {}
     if (!response.ok) {
       const error = isRecord(payload) && isRecord(payload.error) ? payload.error : null
       const message = error ? asString(error.message) ?? `HTTP ${response.status}` : `HTTP ${response.status}`
       const reason = error && Array.isArray(error.details) ? extractErrorReason(error.details) : null
-      throw new ColabApiError(`Colab API ${method} ${path} failed: ${message}`, response.status, reason)
+      // The canonical code (FAILED_PRECONDITION, RESOURCE_EXHAUSTED, ...) is how refusals are told apart.
+      const canonical = error ? asString(error.status) : null
+      throw new ColabApiError(`Colab API ${method} ${path} failed: ${message}${canonical ? ` [${canonical}]` : ''}`, response.status, reason)
     }
     return payload
   }
@@ -213,17 +220,20 @@ export class ColabApiClient {
   // request (same requestId) on transient failures so a retry cannot create a second VM.
   async createRuntimeAndWait(
     spec: ColabRuntimeSpecKey,
-    options?: { runtimeId?: string; timeoutMs?: number; onStatus?: (message: string) => void }
+    options?: { runtimeId?: string; timeoutMs?: number; onStatus?: (message: string) => void; signal?: AbortSignal }
   ): Promise<ColabRuntime> {
     const runtimeId = options?.runtimeId ?? createRuntimeId()
     const requestId = randomUUID()
     const deadline = Date.now() + (options?.timeoutMs ?? 15 * 60 * 1000)
     const name = `runtimes/${runtimeId}`
+    const signal = options?.signal
 
+    signal?.throwIfAborted()
     let operation = await this.createRuntime(spec, runtimeId, requestId)
     options?.onStatus?.(`Create requested (${operation.done ? 'done' : 'pending'}) for ${name}`)
     while (!operation.done && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 3000))
+      signal?.throwIfAborted()
       operation = operation.name
         ? await this.getOperation(operation.name)
         : await this.createRuntime(spec, runtimeId, requestId)
@@ -247,6 +257,7 @@ export class ColabApiClient {
       return responseRuntime
     }
     while (Date.now() < deadline) {
+      signal?.throwIfAborted()
       const runtime = await this.getRuntime(name)
       if (runtime.connectionInfo) {
         return runtime

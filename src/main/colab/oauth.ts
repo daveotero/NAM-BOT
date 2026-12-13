@@ -1,17 +1,15 @@
 // Google OAuth for an installed (desktop) app: loopback redirect + PKCE.
 // Tokens never leave this module except as bearer headers; nothing here logs them.
 import { createHash, randomBytes } from 'crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { createServer, IncomingMessage, Server, ServerResponse } from 'http'
 import { AddressInfo } from 'net'
-import { dirname } from 'path'
 import log from 'electron-log/main'
+import { fetchBuffered, OAUTH_REVOKE_TIMEOUT_MS, OAUTH_TOKEN_TIMEOUT_MS } from './network'
 
 export const COLAB_SCOPE = 'https://www.googleapis.com/auth/colaboratory'
 const AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth'
 const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token'
 const REVOKE_ENDPOINT = 'https://oauth2.googleapis.com/revoke'
-const ACCESS_TOKEN_REFRESH_MARGIN_MS = 2 * 60 * 1000
 
 export interface DesktopOAuthClient {
   clientId: string
@@ -29,6 +27,8 @@ export interface StoredTokens {
   accessTokenExpiresAt: number
   scope: string
   obtainedAt: string
+  /** From the sign-in's ID token when the 'email' scope was granted. */
+  email?: string
 }
 
 interface TokenEndpointResponse {
@@ -36,6 +36,34 @@ interface TokenEndpointResponse {
   expires_in: number
   refresh_token?: string
   scope?: string
+  id_token?: string
+}
+
+/** Google answered the token request with an OAuth error such as invalid_grant. */
+export class TokenEndpointError extends Error {
+  constructor(message: string, readonly code: string, readonly status: number) {
+    super(message)
+    this.name = 'TokenEndpointError'
+  }
+
+  /** The refresh token is revoked or expired: only a new sign-in helps. */
+  get needsReauth(): boolean {
+    return this.code === 'invalid_grant' || this.code === 'invalid_client' || this.code === 'unauthorized_client'
+  }
+}
+
+/** Reads the email claim of an ID token received directly from Google's token endpoint. */
+export function readIdTokenEmail(idToken: string | undefined): string | null {
+  const payload = idToken?.split('.')[1]
+  if (!payload) {
+    return null
+  }
+  try {
+    const claims: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    return isRecord(claims) && typeof claims.email === 'string' ? claims.email : null
+  } catch {
+    return null
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -53,10 +81,6 @@ export function parseDesktopClientJson(text: string): DesktopOAuthClient {
     throw new Error('OAuth client file is not a Google "installed" client JSON')
   }
   return { clientId: section.client_id, clientSecret: section.client_secret }
-}
-
-export function loadDesktopClient(path: string): DesktopOAuthClient {
-  return parseDesktopClientJson(readFileSync(path, 'utf8'))
 }
 
 export function createPkcePair(): PkcePair {
@@ -122,21 +146,28 @@ function parseTokenResponse(value: unknown): TokenEndpointResponse {
     access_token: value.access_token,
     expires_in: value.expires_in,
     refresh_token: typeof value.refresh_token === 'string' ? value.refresh_token : undefined,
-    scope: typeof value.scope === 'string' ? value.scope : undefined
+    scope: typeof value.scope === 'string' ? value.scope : undefined,
+    id_token: typeof value.id_token === 'string' ? value.id_token : undefined
   }
 }
 
 async function postTokenEndpoint(body: Record<string, string>): Promise<TokenEndpointResponse> {
-  const response = await fetch(TOKEN_ENDPOINT, {
+  const response = await fetchBuffered(TOKEN_ENDPOINT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(body).toString()
-  })
-  const payload: unknown = await response.json().catch(() => null)
+  }, OAUTH_TOKEN_TIMEOUT_MS, 'Google token request')
+  let payload: unknown = null
+  try {
+    payload = JSON.parse(response.bytes.toString('utf8'))
+  } catch {
+    // Not JSON: reported by its HTTP status below.
+  }
   if (!response.ok) {
     // Error payloads contain only an error code and description, never token material.
     const description = isRecord(payload) ? `${String(payload.error)}: ${String(payload.error_description ?? '')}` : `HTTP ${response.status}`
-    throw new Error(`Google token request failed (${description})`)
+    const code = isRecord(payload) && typeof payload.error === 'string' ? payload.error : `http_${response.status}`
+    throw new TokenEndpointError(`Google token request failed (${description})`, code, response.status)
   }
   return parseTokenResponse(payload)
 }
@@ -152,6 +183,10 @@ export async function authorizeWithLoopback(args: {
   openUrl: (url: string) => void | Promise<void>
   loginHint?: string
   timeoutMs?: number
+  /** Aborting ends the wait and closes the loopback port (rejects with an AbortError). */
+  signal?: AbortSignal
+  /** Called with the sign-in URL before the browser is opened. */
+  onAuthUrl?: (url: string) => void
 }): Promise<StoredTokens> {
   const pkce = createPkcePair()
   const state = base64Url(randomBytes(16))
@@ -177,8 +212,20 @@ export async function authorizeWithLoopback(args: {
   })
 
   try {
+    args.onAuthUrl?.(authUrl)
     const code = await new Promise<string>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('Google sign-in timed out')), args.timeoutMs ?? 10 * 60 * 1000)
+      const onAbort = (): void => {
+        clearTimeout(timeout)
+        const error = new Error('Google sign-in was canceled')
+        error.name = 'AbortError'
+        reject(error)
+      }
+      if (args.signal?.aborted) {
+        onAbort()
+        return
+      }
+      args.signal?.addEventListener('abort', onAbort, { once: true })
       server.on('request', (req: IncomingMessage, res: ServerResponse) => {
         const result = interpretLoopbackCallback(req.url ?? '/', state)
         if (result.kind === 'ignored') {
@@ -212,15 +259,19 @@ export async function authorizeWithLoopback(args: {
       throw new Error('Google did not return a refresh token')
     }
     log.info('Colab OAuth sign-in completed', { scope: tokens.scope })
+    const email = readIdTokenEmail(tokens.id_token)
     return {
       refreshToken: tokens.refresh_token,
       accessToken: tokens.access_token,
       accessTokenExpiresAt: Date.now() + tokens.expires_in * 1000,
       scope: tokens.scope ?? args.scopes.join(' '),
-      obtainedAt: new Date().toISOString()
+      obtainedAt: new Date().toISOString(),
+      ...(email ? { email } : {})
     }
   } finally {
     server.close()
+    // A browser's keep-alive connection would otherwise hold the port open.
+    server.closeAllConnections()
   }
 }
 
@@ -240,79 +291,10 @@ export async function refreshAccessToken(client: DesktopOAuthClient, tokens: Sto
 }
 
 export async function revokeToken(token: string): Promise<void> {
-  await fetch(REVOKE_ENDPOINT, {
+  await fetchBuffered(REVOKE_ENDPOINT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ token }).toString()
-  })
+  }, OAUTH_REVOKE_TIMEOUT_MS, 'Revoking the Google sign-in')
 }
 
-export function parseStoredTokens(text: string): StoredTokens {
-  const value: unknown = JSON.parse(text)
-  if (
-    !isRecord(value)
-    || typeof value.refreshToken !== 'string'
-    || typeof value.accessToken !== 'string'
-    || typeof value.accessTokenExpiresAt !== 'number'
-  ) {
-    throw new Error('Stored Colab tokens are malformed')
-  }
-  return {
-    refreshToken: value.refreshToken,
-    accessToken: value.accessToken,
-    accessTokenExpiresAt: value.accessTokenExpiresAt,
-    scope: typeof value.scope === 'string' ? value.scope : COLAB_SCOPE,
-    obtainedAt: typeof value.obtainedAt === 'string' ? value.obtainedAt : new Date(0).toISOString()
-  }
-}
-
-// File-backed token holder. The real feature should move this into safeStorage-encrypted settings.
-export class FileTokenStore {
-  private tokens: StoredTokens | null = null
-  private refreshing: Promise<StoredTokens> | null = null
-
-  constructor(private readonly path: string, private readonly client: DesktopOAuthClient) {}
-
-  hasTokens(): boolean {
-    return this.tokens !== null || existsSync(this.path)
-  }
-
-  save(tokens: StoredTokens): void {
-    mkdirSync(dirname(this.path), { recursive: true })
-    writeFileSync(this.path, JSON.stringify(tokens), { encoding: 'utf8', mode: 0o600 })
-    this.tokens = tokens
-  }
-
-  clear(): void {
-    this.tokens = null
-    rmSync(this.path, { force: true })
-  }
-
-  private load(): StoredTokens {
-    if (!this.tokens) {
-      if (!existsSync(this.path)) {
-        throw new Error('Not signed in to Google Colab')
-      }
-      this.tokens = parseStoredTokens(readFileSync(this.path, 'utf8'))
-    }
-    return this.tokens
-  }
-
-  async getAccessToken(): Promise<string> {
-    const tokens = this.load()
-    if (tokens.accessTokenExpiresAt - ACCESS_TOKEN_REFRESH_MARGIN_MS > Date.now()) {
-      return tokens.accessToken
-    }
-    if (!this.refreshing) {
-      this.refreshing = refreshAccessToken(this.client, tokens)
-        .then((next) => {
-          this.save(next)
-          return next
-        })
-        .finally(() => {
-          this.refreshing = null
-        })
-    }
-    return (await this.refreshing).accessToken
-  }
-}

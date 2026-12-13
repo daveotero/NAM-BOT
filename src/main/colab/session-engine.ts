@@ -1,0 +1,2484 @@
+// The Colab session engine: gets a GPU runtime (waiting in line when Colab refuses), keeps
+// one runtime for consecutive jobs, runs a job's training in a busy kernel cell, follows it
+// over HTTP while a held websocket keeps the runtime attached, survives drops, sleep and app
+// restarts, restarts the job when Colab takes the runtime back, and releases the runtime
+// when it is no longer needed. It deletes only runtimes it created itself and never runs
+// anything on a runtime except the real setup and training cells.
+import { createHash } from 'crypto'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import { basename, dirname, join } from 'path'
+import { StringDecoder } from 'string_decoder'
+import { normalizeStoppingPolicyForTraining } from '../../shared/convergence'
+import { buildTrainingMetricsScript, TRAINING_METRICS_FILENAME } from '../backend/training-metrics-script'
+import { resolveJobConfigs } from '../config/configBuilder'
+import {
+  ColabAuthState,
+  ColabDownloadedFile,
+  ColabGpuOption,
+  ColabGuidance,
+  ColabJobHandlers,
+  ColabJobOutcome,
+  ColabJobRequest,
+  ColabJobRestart,
+  ColabJobRestartReason,
+  ColabJobResult,
+  ColabLogger,
+  ColabRuntimeInfo,
+  ColabSessionPhase,
+  ColabSessionStatus,
+  ColabSettings,
+  ColabStateStore,
+  ColabTier,
+  ColabTrainingService,
+  normalizeColabSettings
+} from '../types/colab'
+import type { JobSpec } from '../types/jobs'
+import { ColabAuthError, ColabAuthManager } from './auth-manager'
+import { ColabApiError, ColabRuntime, ColabRuntimeSpec, ColabRuntimeSpecKey, createRuntimeId } from './colab-api'
+import { CanceledError, Clock, ColabApi, HoldEventKind, isCanceled, RuntimeTransport, sleep, TransportFactory } from './engine-types'
+import { buildGpuOptions, gpuLabel, maxSessionMs, parseTier, resolveGpuCandidates } from './gpu-options'
+import {
+  accountBlockedGuidance,
+  capacityUnavailableGuidance,
+  classifyColabError,
+  describeError,
+  gaveUpWaitingGuidance,
+  networkOfflineGuidance,
+  notSignedInGuidance,
+  quotaExhaustedGuidance,
+  reauthRequiredGuidance,
+  reconnectingGuidance,
+  runtimeLostForGoodGuidance,
+  runtimeReclaimedGuidance,
+  runtimesInUseGuidance,
+  sessionLimitGuidance,
+  trainingGuidance
+} from './guidance'
+import type { ExecuteResult } from './jupyter-transport'
+import { installCell, latencyCell, parseLatencyOutput, removeJobCell, resetJobCell, trainingCell } from './remote-cells'
+import { DEFAULT_NAM_PACKAGE_SPEC, TrainingCellArgs } from './remote-scripts'
+import {
+  DEFAULT_ENGINE_TIMINGS,
+  effectiveKeepWarmMinutes,
+  EngineTimings,
+  nextCreateAllowedAt,
+  RefusalKind,
+  refusalRetryDelayMs
+} from './session-policy'
+import {
+  completedEpochsOfCheckpoint,
+  emptyState,
+  parseState,
+  PersistedRefusal,
+  PersistedState,
+  REMOTE_ROOT,
+  RemoteJobPaths,
+  remoteJobPaths,
+  truncateEsrHistory
+} from './session-state'
+
+export interface EngineDeps {
+  auth: ColabAuthManager
+  api: ColabApi
+  createTransport: TransportFactory
+  stateStore: ColabStateStore
+  clock: Clock
+  logger: ColabLogger
+  settings: ColabSettings
+  timings?: Partial<EngineTimings>
+}
+
+interface Session {
+  name: string
+  gpu: string
+  spec: ColabRuntimeSpecKey
+  startedAt: number
+  transport: RuntimeTransport
+  kernelId: string | null
+  installedSpec: string | null
+  holdAbort: AbortController | null
+  holdConnects: number
+  /** Aborted once Colab says the runtime no longer exists; calls waiting on it give up at once. */
+  gone: AbortController
+  checkingGone: boolean
+}
+
+interface ResumePoint {
+  /** Checkpoint path relative to the job's remote workspace. */
+  relativePath: string
+  epochs: number
+}
+
+interface JobRun {
+  request: ColabJobRequest
+  handlers: ColabJobHandlers
+  abort: AbortController
+  signal: AbortSignal
+  paths: RemoteJobPaths
+  startedAt: number
+  done: Promise<void>
+  settle: () => void
+  cancelRequested: boolean
+  /** The app is closing and leaves the training running on Colab. */
+  detach: boolean
+  /** The runtime is about to be deleted, so stopping the trainer politely is pointless. */
+  skipCleanup: boolean
+  logOffset: number
+  esrOffset: number
+  esrTail: string
+  epochsCompleted: number
+  lastEsr: number | null
+  reconnectCount: number
+  restartCount: number
+  queueWaitMs: number
+  gpu: string | null
+  downloads: ColabDownloadedFile[]
+  cellStarted: boolean
+  cellResult: ExecuteResult | null
+  cellEndedAt: number | null
+  cellsRunning: number
+  pendingControls: Map<string, number>
+  readyMirrored: boolean
+  convergenceText: string
+  mirrored: Set<string>
+  resume: ResumePoint | null
+  usedResume: boolean
+  noResume: boolean
+  latencySamples: number | null
+  warnedLimit: boolean
+  restartGuidance: ColabGuidance | null
+  lastPersistAt: number
+}
+
+interface StatusView {
+  phase: ColabSessionPhase
+  jobId: string | null
+  message: string
+  guidance: ColabGuidance | null
+  nextRetryAt: string | null
+  attempt: number
+  warmUntil: string | null
+}
+
+class RuntimeLostError extends Error {
+  constructor(readonly reason: ColabJobRestartReason) {
+    super(`Lost the Colab runtime (${reason})`)
+    this.name = 'RuntimeLostError'
+  }
+}
+
+class GaveUpWaitingError extends Error {
+  constructor(readonly kind: RefusalKind, readonly waitedMs: number) {
+    super('Colab did not provide a GPU in time')
+    this.name = 'GaveUpWaitingError'
+  }
+}
+
+/** Google blocked the account from Colab runtimes (DENYLISTED). Never retried automatically. */
+class AccountBlockedError extends Error {
+  constructor() {
+    super('Google has blocked this account from Colab runtimes')
+    this.name = 'AccountBlockedError'
+  }
+}
+
+class JobFailure extends Error {
+  constructor(message: string, readonly guidance: ColabGuidance | null = null) {
+    super(message)
+    this.name = 'JobFailure'
+  }
+}
+
+type Verdict = 'alive' | 'gone' | 'offline' | 'unreachable' | 'auth'
+type CreateAttempt =
+  | { kind: 'created'; runtime: ColabRuntime }
+  | { kind: 'refused'; problem: 'quota' | 'capacity' | 'rate-limit' | 'too-many' }
+  | { kind: 'retry' }
+
+const MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024
+const RESUME_DIR = 'colab-resume'
+const CONTROLS_DIR = 'training-controls'
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function absolute(path: string): string {
+  return `/${path}`
+}
+
+function iso(ms: number): string {
+  return new Date(ms).toISOString()
+}
+
+/** Tells two Google accounts apart without keeping the address in the plain state file. */
+function accountFingerprint(email: string | null): string | null {
+  return email ? createHash('sha256').update(email.trim().toLowerCase()).digest('hex') : null
+}
+
+function atomicWrite(path: string, data: string | Buffer): void {
+  mkdirSync(dirname(path), { recursive: true })
+  const temporary = `${path}.colab-tmp`
+  writeFileSync(temporary, data)
+  renameSync(temporary, path)
+}
+
+function listFilesRecursive(root: string, prefix = ''): string[] {
+  if (!existsSync(root)) {
+    return []
+  }
+  const files: string[] = []
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+    if (entry.isDirectory()) {
+      files.push(...listFilesRecursive(join(root, entry.name), relative))
+    } else if (entry.isFile()) {
+      files.push(relative)
+    }
+  }
+  return files
+}
+
+export function parseEsrTail(text: string): { epoch: number; esr: number | null } | null {
+  const lines = text.split('\n').filter((line) => line.trim().length > 0)
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    try {
+      const record: unknown = JSON.parse(lines[index])
+      if (isRecord(record) && typeof record.epoch === 'number') {
+        const first: unknown = Array.isArray(record.models) ? record.models[0] : null
+        return { epoch: record.epoch, esr: isRecord(first) && typeof first.esr === 'number' ? first.esr : null }
+      }
+    } catch {
+      // A partially received line; an earlier complete one is used.
+    }
+  }
+  return null
+}
+
+/** The runtime is created with a GPU, so "auto" means the GPU (mirrors the local CUDA choice). */
+export function withGpuTrainer(learningConfig: Record<string, unknown>): Record<string, unknown> {
+  const trainer: Record<string, unknown> = isRecord(learningConfig.trainer) ? { ...learningConfig.trainer } : {}
+  if (!('accelerator' in trainer) || trainer.accelerator === 'auto') {
+    trainer.accelerator = 'gpu'
+  }
+  if (!('devices' in trainer)) {
+    trainer.devices = 1
+  }
+  return { ...learningConfig, trainer }
+}
+
+export class ColabSessionEngine implements ColabTrainingService {
+  private readonly auth: ColabAuthManager
+  private readonly api: ColabApi
+  private readonly clock: Clock
+  private readonly log: ColabLogger
+  private readonly timings: EngineTimings
+  private settings: ColabSettings
+  private persisted: PersistedState
+  private session: Session | null = null
+  private active: JobRun | null = null
+  private view: StatusView = { phase: 'idle', jobId: null, message: 'No Colab GPU is in use.', guidance: null, nextRetryAt: null, attempt: 0, warmUntil: null }
+  private link = { wsDown: false, httpDown: false, offline: false }
+  private status: ColabSessionStatus
+  private readonly statusListeners = new Set<(status: ColabSessionStatus) => void>()
+  private readonly wakers = new Set<() => void>()
+  private startup: Promise<void>
+  private releasing: Promise<void> | null = null
+  private warmTimer: unknown = null
+  private healthTimer: unknown = null
+  private warmStartedAt = 0
+  private warmIsReattachGrace = false
+  private leftoverTimer: unknown = null
+  private leftoverFailures = 0
+  /** A second look at the saved runtime joins the one in flight instead of attaching twice. */
+  private adopting: Promise<Session | null> | null = null
+  /** Name of the runtime a creation request is out for; never treated as a leftover. */
+  private creating: string | null = null
+  private cachedSpecs: ColabRuntimeSpec[] | null = null
+  private disposed = false
+
+  constructor(private readonly deps: EngineDeps) {
+    this.auth = deps.auth
+    this.api = deps.api
+    this.clock = deps.clock
+    this.log = deps.logger
+    this.timings = { ...DEFAULT_ENGINE_TIMINGS, ...deps.timings }
+    this.settings = normalizeColabSettings(deps.settings)
+    this.persisted = this.loadState()
+    this.status = this.buildStatus()
+    this.auth.setTierDetector(async () => parseTier(await this.callApi(() => this.api.getSubscriptionTier())))
+    this.startup = this.initialize().catch((error: unknown) => {
+      this.log.warn('Colab startup check failed:', describeError(error))
+    })
+  }
+
+  // -------------------------------------------------------------------------------------
+  // Public service
+  // -------------------------------------------------------------------------------------
+
+  getAuthState(): ColabAuthState {
+    return this.auth.getState()
+  }
+
+  async signIn(): Promise<ColabAuthState> {
+    const before = accountFingerprint(this.auth.getAccountEmail()) ?? this.persisted.cooldownAccount
+    const state = await this.auth.signIn()
+    if (state.status === 'signed-in' && !this.disposed) {
+      // A new sign-in is the user's own decision to try Colab again after a block.
+      this.persisted.blockedAt = null
+      // Google's refusals belong to the account: the same account keeps waiting them out after
+      // signing out and in again, a different one starts clean. An account that cannot be told
+      // apart (Google gave no address) keeps the wait.
+      const after = accountFingerprint(state.account.email)
+      if (before !== null && after !== null && before !== after) {
+        this.persisted.refusal = null
+        this.persisted.createTimes = []
+      }
+      this.persisted.cooldownAccount = after ?? before
+      this.save()
+      // Look for a runtime this installation left behind under that account.
+      this.startup = this.startup.then(() => this.initialize()).catch((error: unknown) => {
+        this.log.warn('Colab startup check failed:', describeError(error))
+      }).then(() => {
+        this.clearSettledProblem()
+      })
+    }
+    return state
+  }
+
+  /**
+   * After a new sign-in: a problem shown with no job and no runtime behind it (an expired
+   * sign-in, a block the user asked to try again, a release that has now gone through) is over.
+   */
+  private clearSettledProblem(): void {
+    if (this.disposed || this.active || this.session || this.view.phase !== 'error' || this.hasLeftovers()) {
+      return
+    }
+    this.setView({ phase: 'idle', jobId: null, message: 'No Colab GPU is in use.', guidance: null, nextRetryAt: null, attempt: 0, warmUntil: null })
+  }
+
+  cancelSignIn(): void {
+    this.auth.cancelSignIn()
+  }
+
+  async signOut(): Promise<void> {
+    await this.releaseRuntime()
+    const account = accountFingerprint(this.auth.getAccountEmail()) ?? this.persisted.cooldownAccount
+    await this.auth.signOut()
+    this.clearLeftoverTimer()
+    // A runtime whose release could not be confirmed stays on record, so the next sign-in
+    // deletes it. Under another account Colab does not list the name and it is just dropped.
+    const unreleased = this.persisted.knownRuntimes
+    // So does the wait Google imposed: signing out and in again must not ask for a GPU early.
+    const now = this.clock.now()
+    const refusal = this.persisted.refusal && this.persisted.refusal.retryAt > now ? this.persisted.refusal : null
+    const createTimes = this.persisted.createTimes.filter((time) => now - time < this.timings.createWindowMs)
+    const coolingDown = refusal !== null || createTimes.length > 0
+    this.persisted = { ...emptyState(), knownRuntimes: unreleased, refusal, createTimes, cooldownAccount: coolingDown ? account : null }
+    this.cachedSpecs = null
+    if (unreleased.length > 0 || coolingDown) {
+      this.save()
+    } else {
+      try {
+        this.deps.stateStore.clear()
+      } catch (error) {
+        this.log.warn('Could not clear the Colab session state:', describeError(error))
+      }
+    }
+    this.setView({
+      phase: unreleased.length > 0 ? 'error' : 'idle',
+      jobId: null,
+      message: unreleased.length > 0
+        ? 'NAM-BOT could not confirm that the Colab GPU was released before signing out. Sign in again and NAM-BOT releases it, or end the session in Colab (Runtime, Manage sessions).'
+        : 'No Colab GPU is in use.',
+      guidance: null,
+      nextRetryAt: null,
+      attempt: 0,
+      warmUntil: null
+    })
+  }
+
+  getStatus(): ColabSessionStatus {
+    return this.status
+  }
+
+  onStatus(listener: (status: ColabSessionStatus) => void): () => void {
+    this.statusListeners.add(listener)
+    return () => {
+      this.statusListeners.delete(listener)
+    }
+  }
+
+  onAuthState(listener: (state: ColabAuthState) => void): () => void {
+    return this.auth.onState(listener)
+  }
+
+  /** The first option is always 'auto'; it names the GPU it resolves to. */
+  async listGpuOptions(): Promise<ColabGpuOption[]> {
+    if (!this.auth.isSignedIn()) {
+      return buildGpuOptions([], 'unknown')
+    }
+    try {
+      this.cachedSpecs = await this.callApi(() => this.api.listRuntimeSpecs())
+    } catch (error) {
+      this.log.warn('Could not list Colab GPU types:', describeError(error))
+    }
+    return buildGpuOptions(this.cachedSpecs ?? [], this.auth.getTier())
+  }
+
+  updateSettings(settings: ColabSettings): void {
+    this.settings = normalizeColabSettings(settings)
+    for (const wake of [...this.wakers]) {
+      wake()
+    }
+    if (this.warmTimer !== null && !this.warmIsReattachGrace && !this.active && this.session) {
+      this.armKeepWarm(this.warmStartedAt)
+    }
+  }
+
+  /** Resolves when the startup look for leftover runtimes has finished. */
+  async whenReady(): Promise<void> {
+    await this.startup
+  }
+
+  async getResumableJobs(): Promise<string[]> {
+    try {
+      await this.startup
+      if (!this.persisted.job || this.active || this.disposed || !this.auth.isSignedIn()) {
+        return []
+      }
+      if (!this.session && this.persisted.runtime) {
+        // Offline at startup: look once more now.
+        await this.adoptSavedRuntime()
+      }
+      return this.session?.kernelId && this.persisted.job && !this.active ? [this.persisted.job.jobId] : []
+    } catch (error) {
+      this.log.warn('Could not check for a Colab training to reconnect to:', describeError(error))
+      return []
+    }
+  }
+
+  async runJob(request: ColabJobRequest, handlers: ColabJobHandlers): Promise<ColabJobResult> {
+    // A job that is being canceled may still be letting go of the kernel; the next job waits
+    // for that instead of failing. Two live jobs at once are a caller's mistake.
+    while (this.active) {
+      if (!this.active.signal.aborted) {
+        throw new Error('A Colab training job is already running')
+      }
+      await this.active.done
+    }
+    const abort = new AbortController()
+    let settle: () => void = () => undefined
+    const done = new Promise<void>((resolve) => {
+      settle = resolve
+    })
+    const job: JobRun = {
+      request,
+      handlers: this.guardHandlers(handlers),
+      abort,
+      signal: abort.signal,
+      paths: remoteJobPaths(request.jobId),
+      startedAt: this.clock.now(),
+      done,
+      settle,
+      cancelRequested: false,
+      detach: false,
+      skipCleanup: false,
+      logOffset: 0,
+      esrOffset: 0,
+      esrTail: '',
+      epochsCompleted: 0,
+      lastEsr: null,
+      reconnectCount: 0,
+      restartCount: 0,
+      queueWaitMs: 0,
+      gpu: null,
+      downloads: [],
+      cellStarted: false,
+      cellResult: null,
+      cellEndedAt: null,
+      cellsRunning: 0,
+      pendingControls: new Map<string, number>(),
+      readyMirrored: false,
+      convergenceText: '',
+      mirrored: new Set<string>(),
+      resume: null,
+      usedResume: false,
+      noResume: false,
+      latencySamples: null,
+      warnedLimit: false,
+      restartGuidance: null,
+      lastPersistAt: 0
+    }
+    this.active = job
+    this.clearIdleTimers()
+    this.link = { wsDown: false, httpDown: false, offline: false }
+    this.view = { ...this.view, attempt: 0 }
+    let result: ColabJobResult | null = null
+    try {
+      if (this.disposed) {
+        abort.abort()
+      }
+      result = await this.executeJob(job)
+      return result
+    } finally {
+      this.afterJob(job, result)
+      job.settle()
+    }
+  }
+
+  async cancelJob(jobId: string): Promise<void> {
+    const job = this.active
+    if (job) {
+      if (job.request.jobId === jobId) {
+        job.cancelRequested = true
+        job.abort.abort()
+        await job.done
+      }
+      return
+    }
+    // Not running here, but it may be the training left running on Colab when NAM-BOT last
+    // closed: that one is stopped now instead of when the wait for its job runs out.
+    await this.startup
+    if (this.disposed || this.active || this.persisted.job?.jobId !== jobId) {
+      return
+    }
+    if (!this.session && this.persisted.runtime) {
+      await this.adoptSavedRuntime()
+    }
+    await this.abandonSavedJob()
+  }
+
+  async releaseRuntime(): Promise<void> {
+    const job = this.active
+    if (job) {
+      job.cancelRequested = true
+      job.skipCleanup = true
+      job.abort.abort()
+      await job.done
+    }
+    await this.releaseSession()
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) {
+      return
+    }
+    this.disposed = true
+    this.auth.cancelSignIn()
+    this.clearIdleTimers()
+    this.clearLeftoverTimer()
+    const job = this.active
+    if (this.settings.releaseOnQuit) {
+      await this.releaseRuntime()
+    } else {
+      if (job) {
+        if (!job.cancelRequested) {
+          // Training keeps running on Colab; the saved state lets the next start re-attach.
+          job.detach = true
+          job.skipCleanup = true
+          job.abort.abort()
+        }
+        // A job the user already stopped is not left training: its stop finishes first.
+        await job.done
+      }
+      if (this.session && this.persisted.job === null) {
+        // Nothing trains on it. A closed app cannot use an idle GPU, and on a paid plan it only
+        // costs units: "release on quit" off keeps a run that is training, nothing else.
+        await this.releaseSession()
+      } else {
+        this.session?.holdAbort?.abort()
+        this.save()
+      }
+    }
+    this.statusListeners.clear()
+  }
+
+  // -------------------------------------------------------------------------------------
+  // Status
+  // -------------------------------------------------------------------------------------
+
+  private runtimeInfo(session: Session | null = this.session): ColabRuntimeInfo | null {
+    return session ? { id: session.name, gpu: session.gpu, startedAt: iso(session.startedAt) } : null
+  }
+
+  private buildStatus(): ColabSessionStatus {
+    let { phase, message, guidance } = this.view
+    const working = phase === 'training' || phase === 'preparing' || phase === 'downloading' || phase === 'starting-runtime'
+    if (this.active && this.link.offline && phase !== 'waiting-for-capacity') {
+      guidance = networkOfflineGuidance(phase === 'training')
+      phase = working ? 'reconnecting' : phase
+      message = 'This computer is offline; NAM-BOT reconnects as soon as the connection is back.'
+    } else if (this.active && phase === 'starting-runtime') {
+      // A runtime that was just assigned answers HTTP 503 for a few seconds while its Jupyter
+      // server comes up (seen on real Colab). That is part of starting, not a lost connection.
+    } else if (this.active && working && (this.link.httpDown || (this.link.wsDown && phase === 'training'))) {
+      const training = phase === 'training'
+      phase = 'reconnecting'
+      message = training
+        ? 'Reconnecting to the Colab GPU; training keeps running there.'
+        : 'Reconnecting to the Colab GPU; NAM-BOT carries on where it stopped.'
+      guidance = reconnectingGuidance(training)
+    }
+    return {
+      phase,
+      jobId: this.view.jobId,
+      runtime: this.runtimeInfo(),
+      message,
+      guidance,
+      nextRetryAt: this.view.nextRetryAt,
+      attempt: this.view.attempt,
+      reconnectCount: this.active?.reconnectCount ?? 0,
+      warmUntil: this.view.warmUntil,
+      updatedAt: iso(this.clock.now())
+    }
+  }
+
+  private publish(): void {
+    const next = this.buildStatus()
+    const previous = this.status
+    if (JSON.stringify({ ...next, updatedAt: '' }) === JSON.stringify({ ...previous, updatedAt: '' })) {
+      return
+    }
+    this.status = next
+    for (const listener of [...this.statusListeners]) {
+      try {
+        listener(next)
+      } catch (error) {
+        this.log.warn('Colab status listener failed:', describeError(error))
+      }
+    }
+  }
+
+  private setView(patch: Partial<StatusView>): void {
+    this.view = { ...this.view, ...patch }
+    this.publish()
+  }
+
+  private setLink(patch: Partial<{ wsDown: boolean; httpDown: boolean; offline: boolean }>): void {
+    this.link = { ...this.link, ...patch }
+    this.publish()
+  }
+
+  private jobView(job: JobRun, phase: ColabSessionPhase, message: string, guidance?: ColabGuidance | null): void {
+    this.setView({
+      phase,
+      jobId: job.request.jobId,
+      message,
+      guidance: guidance === undefined ? this.standingGuidance(job) : guidance,
+      nextRetryAt: null,
+      warmUntil: null
+    })
+  }
+
+  private standingGuidance(job: JobRun): ColabGuidance | null {
+    return job.restartGuidance ?? trainingGuidance(this.auth.getTier())
+  }
+
+  private guardHandlers(handlers: ColabJobHandlers): ColabJobHandlers {
+    const guard = <A extends unknown[]>(name: string, fn: ((...args: A) => void) | undefined): ((...args: A) => void) => (...args: A): void => {
+      try {
+        fn?.(...args)
+      } catch (error) {
+        this.log.warn(`Colab job handler ${name} failed:`, describeError(error))
+      }
+    }
+    return {
+      onTerminalData: guard('onTerminalData', handlers.onTerminalData),
+      onLog: guard('onLog', handlers.onLog),
+      onStarted: guard('onStarted', handlers.onStarted),
+      onEpochProgress: guard('onEpochProgress', handlers.onEpochProgress),
+      onLatencyAnalysis: guard('onLatencyAnalysis', handlers.onLatencyAnalysis),
+      onRestarted: guard('onRestarted', handlers.onRestarted)
+    }
+  }
+
+  // -------------------------------------------------------------------------------------
+  // Saved state, startup, leftovers
+  // -------------------------------------------------------------------------------------
+
+  private loadState(): PersistedState {
+    try {
+      return parseState(this.deps.stateStore.load())
+    } catch (error) {
+      this.log.warn('Could not read the Colab session state:', describeError(error))
+      return emptyState()
+    }
+  }
+
+  private save(): void {
+    try {
+      this.deps.stateStore.save(JSON.stringify(this.persisted))
+    } catch (error) {
+      this.log.warn('Could not save the Colab session state:', describeError(error))
+    }
+  }
+
+  private saveRuntime(session: Session): void {
+    this.persisted.runtime = {
+      name: session.name,
+      gpu: session.gpu,
+      spec: session.spec,
+      startedAt: iso(session.startedAt),
+      kernelId: session.kernelId,
+      installedSpec: session.installedSpec
+    }
+    this.save()
+  }
+
+  private persistProgress(job: JobRun, force = false): void {
+    const now = this.clock.now()
+    if (!job.cellStarted || (!force && now - job.lastPersistAt < this.timings.progressPersistMs)) {
+      return
+    }
+    job.lastPersistAt = now
+    this.persisted.job = {
+      jobId: job.request.jobId,
+      logOffset: job.logOffset,
+      esrOffset: job.esrOffset,
+      startedAt: iso(job.startedAt),
+      restartCount: job.restartCount
+    }
+    this.save()
+  }
+
+  private forgetRuntimeName(name: string): void {
+    this.persisted.knownRuntimes = this.persisted.knownRuntimes.filter((entry) => entry !== name)
+    if (this.persisted.runtime?.name === name) {
+      this.persisted.runtime = null
+      this.persisted.job = null
+    }
+    this.save()
+  }
+
+  /** Calls the API; an HTTP 401 gets one retry with a freshly refreshed token. */
+  private async callApi<T>(call: () => Promise<T>): Promise<T> {
+    try {
+      return await call()
+    } catch (error) {
+      if (!(error instanceof ColabApiError) || classifyColabError(error) !== 'auth') {
+        throw error
+      }
+      this.auth.invalidateAccessToken()
+      try {
+        return await call()
+      } catch (second) {
+        if (second instanceof ColabApiError && classifyColabError(second) === 'auth') {
+          this.auth.requireReauth()
+          throw new ColabAuthError('Google no longer accepts the saved sign-in', true)
+        }
+        throw second
+      }
+    }
+  }
+
+  private async initialize(): Promise<void> {
+    if (!this.auth.isSignedIn() || this.disposed) {
+      return
+    }
+    void this.auth.refreshTier()
+    try {
+      await this.cleanupOrphans()
+      if (!this.active) {
+        await this.adoptSavedRuntime()
+      }
+    } finally {
+      this.scheduleLeftoverCheck()
+    }
+  }
+
+  private clearLeftoverTimer(): void {
+    if (this.leftoverTimer !== null) this.clock.clearTimeout(this.leftoverTimer)
+    this.leftoverTimer = null
+    this.leftoverFailures = 0
+  }
+
+  /** True while Colab may still hold a runtime of ours that this engine is not attached to. */
+  private hasLeftovers(): boolean {
+    if (this.persisted.runtime && !this.session) {
+      return true
+    }
+    const kept = this.session?.name ?? this.persisted.runtime?.name ?? null
+    return this.persisted.knownRuntimes.some((name) => name !== kept && name !== this.creating)
+  }
+
+  /**
+   * A saved runtime that could not be reached (offline at startup) or deleted (a failed
+   * release) is looked at again by itself, so none stays assigned on Google unnoticed until
+   * the next app start. Only reads and deletes of our own runtimes; never a creation.
+   */
+  private scheduleLeftoverCheck(): void {
+    if (this.disposed || this.leftoverTimer !== null || !this.hasLeftovers()) {
+      return
+    }
+    const steps = this.timings.leftoverRetryMs
+    const delay = steps[Math.min(this.leftoverFailures, steps.length - 1)] ?? 60_000
+    this.leftoverTimer = this.clock.setTimeout(() => {
+      this.leftoverTimer = null
+      void this.checkLeftovers()
+    }, delay)
+  }
+
+  private async checkLeftovers(): Promise<void> {
+    await this.startup
+    const auth = this.auth.getState()
+    if (this.disposed || !this.auth.isSignedIn() || (auth.status === 'error' && auth.needsReauth)) {
+      // Signed out, or Google wants a new sign-in: the next sign-in looks again.
+      return
+    }
+    // A running job adopts or replaces the saved runtime itself; a release in flight owns its own.
+    // Looking again right after either is not a failed attempt, so it does not slow the next look.
+    if (!this.active && !this.releasing) {
+      try {
+        await this.cleanupOrphans()
+        if (!this.active && !this.session) {
+          await this.adoptSavedRuntime()
+        }
+      } catch (error) {
+        this.log.warn('Could not look for a Colab runtime left behind:', describeError(error))
+      }
+      this.leftoverFailures = this.hasLeftovers() ? this.leftoverFailures + 1 : 0
+    }
+    this.scheduleLeftoverCheck()
+  }
+
+  /** Deletes runtimes this installation created earlier and no longer uses (crash leftovers). */
+  private async cleanupOrphans(): Promise<number> {
+    const keep = new Set<string>()
+    if (this.session) keep.add(this.session.name)
+    if (this.persisted.runtime) keep.add(this.persisted.runtime.name)
+    if (this.creating) keep.add(this.creating)
+    const candidates = this.persisted.knownRuntimes.filter((name) => !keep.has(name))
+    if (candidates.length === 0) {
+      return 0
+    }
+    // Only names this installation created are ever deleted, and only those Colab still lists.
+    let listed: Set<string> | null = null
+    try {
+      listed = new Set((await this.callApi(() => this.api.listRuntimes())).map((runtime) => runtime.name))
+    } catch (error) {
+      this.log.warn('Could not list Colab runtimes to look for leftovers:', describeError(error))
+      return 0
+    }
+    let removed = 0
+    for (const name of candidates) {
+      if (!listed.has(name)) {
+        this.forgetRuntimeName(name)
+        continue
+      }
+      try {
+        await this.callApi(() => this.api.deleteRuntime(name))
+        this.log.info('Removed a leftover Colab runtime from an earlier session', { name })
+        this.forgetRuntimeName(name)
+        removed += 1
+      } catch (error) {
+        this.log.warn('Could not remove a leftover Colab runtime yet:', describeError(error))
+      }
+    }
+    return removed
+  }
+
+  /** Re-attaches to the runtime saved before a restart, when Colab still has it. */
+  private adoptSavedRuntime(): Promise<Session | null> {
+    if (!this.adopting) {
+      this.adopting = this.doAdoptSavedRuntime().finally(() => {
+        this.adopting = null
+      })
+    }
+    return this.adopting
+  }
+
+  private async doAdoptSavedRuntime(): Promise<Session | null> {
+    const saved = this.persisted.runtime
+    if (!saved || this.session) {
+      return this.session
+    }
+    let runtime: ColabRuntime
+    try {
+      runtime = await this.callApi(() => this.api.getRuntime(saved.name))
+    } catch (error) {
+      if (classifyColabError(error) === 'not-found') {
+        this.forgetRuntimeName(saved.name)
+      } else {
+        this.log.warn('Could not check the saved Colab runtime:', describeError(error))
+      }
+      return null
+    }
+    if (!runtime.connectionInfo) {
+      this.forgetRuntimeName(saved.name)
+      return null
+    }
+    if (this.disposed || this.session || this.persisted.runtime?.name !== saved.name) {
+      // Closed, signed out or replaced while Colab answered: nothing to attach to any more.
+      return this.session
+    }
+    const startedAt = Date.parse(saved.startedAt)
+    const session: Session = {
+      name: saved.name,
+      gpu: saved.gpu,
+      spec: saved.spec,
+      startedAt: Number.isFinite(startedAt) ? startedAt : this.clock.now(),
+      transport: this.deps.createTransport(runtime),
+      kernelId: saved.kernelId,
+      installedSpec: saved.installedSpec,
+      holdAbort: null,
+      holdConnects: 0,
+      gone: new AbortController(),
+      checkingGone: false
+    }
+    this.session = session
+    if (session.kernelId) {
+      this.startHold(session)
+    }
+    this.log.info('Re-attached to the Colab runtime from the previous session', { name: session.name })
+    if (!this.active && !this.disposed) {
+      if (this.persisted.job) {
+        this.startReattachGrace()
+      } else {
+        this.armKeepWarm(this.clock.now())
+      }
+    }
+    return session
+  }
+
+  // -------------------------------------------------------------------------------------
+  // Idle runtime: keep warm, health check, release
+  // -------------------------------------------------------------------------------------
+
+  private clearIdleTimers(): void {
+    if (this.warmTimer !== null) this.clock.clearTimeout(this.warmTimer)
+    if (this.healthTimer !== null) this.clock.clearTimeout(this.healthTimer)
+    this.warmTimer = null
+    this.healthTimer = null
+    this.warmIsReattachGrace = false
+  }
+
+  private armKeepWarm(startedAt: number, guidance: ColabGuidance | null = null): void {
+    this.clearIdleTimers()
+    const minutes = effectiveKeepWarmMinutes(this.settings, this.auth.getTier())
+    const until = startedAt + (minutes > 0 ? minutes * 60_000 : this.timings.releaseGraceMs)
+    const now = this.clock.now()
+    this.warmStartedAt = startedAt
+    this.setView({
+      phase: 'keeping-warm',
+      jobId: null,
+      message: minutes > 0
+        ? 'Keeping the Colab GPU ready so the next job starts at once.'
+        : 'Releasing the Colab GPU unless another job starts right away.',
+      guidance: guidance ?? this.view.guidance,
+      nextRetryAt: null,
+      attempt: 0,
+      warmUntil: iso(until)
+    })
+    this.warmTimer = this.clock.setTimeout(() => {
+      this.warmTimer = null
+      if (!this.active) {
+        void this.releaseSession()
+      }
+    }, Math.max(0, until - now))
+    this.armHealthCheck()
+  }
+
+  private armHealthCheck(): void {
+    this.healthTimer = this.clock.setTimeout(() => {
+      this.healthTimer = null
+      void this.checkIdleRuntime()
+    }, this.timings.warmHealthCheckMs)
+  }
+
+  private async checkIdleRuntime(): Promise<void> {
+    const session = this.session
+    if (!session || this.active || this.warmTimer === null) {
+      return
+    }
+    const verdict = await this.diagnose(session, null)
+    if (this.session !== session || this.active || this.warmTimer === null) {
+      return
+    }
+    if (verdict === 'gone') {
+      this.clearIdleTimers()
+      this.dropSession(session)
+      this.setView({ phase: 'idle', jobId: null, message: 'Colab took the idle GPU back. The next job gets a new one.', guidance: null, warmUntil: null })
+      return
+    }
+    this.armHealthCheck()
+  }
+
+  /** A training found running after a restart waits a while for its job to be run again. */
+  private startReattachGrace(): void {
+    this.clearIdleTimers()
+    const until = this.clock.now() + this.timings.reattachGraceMs
+    this.warmIsReattachGrace = true
+    this.setView({
+      phase: 'keeping-warm',
+      jobId: this.persisted.job?.jobId ?? null,
+      message: 'A training from before NAM-BOT closed is still running on Colab; waiting for its job to reconnect.',
+      guidance: null,
+      nextRetryAt: null,
+      attempt: 0,
+      warmUntil: iso(until)
+    })
+    this.warmTimer = this.clock.setTimeout(() => {
+      this.warmTimer = null
+      this.warmIsReattachGrace = false
+      void this.abandonSavedJob()
+    }, this.timings.reattachGraceMs)
+  }
+
+  private async abandonSavedJob(): Promise<void> {
+    const session = this.session
+    if (this.active || !this.persisted.job) {
+      return
+    }
+    if (!session) {
+      // The runtime could not be reached; once it can, nothing waits for this training any more.
+      this.persisted.job = null
+      this.save()
+      return
+    }
+    this.clearIdleTimers()
+    this.log.info('The training left running on Colab was not picked up again; stopping it')
+    await this.stopKernelWork(session, null)
+    this.persisted.job = null
+    this.save()
+    if (this.active || this.disposed) {
+      return
+    }
+    if (this.session === session) {
+      this.armKeepWarm(this.clock.now())
+    } else if (!this.session) {
+      this.setView({ phase: 'idle', jobId: null, message: 'No Colab GPU is in use.', guidance: null, nextRetryAt: null, attempt: 0, warmUntil: null })
+    }
+  }
+
+  private dropSession(session: Session): void {
+    session.holdAbort?.abort()
+    if (this.session === session) {
+      this.session = null
+    }
+    this.forgetRuntimeName(session.name)
+    this.setLink({ wsDown: false })
+  }
+
+  /** Deletes a runtime this installation created. Returns false when Colab could not be told. */
+  private async deleteOwnRuntime(name: string): Promise<boolean> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await this.callApi(() => this.api.deleteRuntime(name))
+        this.forgetRuntimeName(name)
+        return true
+      } catch (error) {
+        this.log.warn('Deleting the Colab runtime failed:', describeError(error))
+        if (classifyColabError(error) === 'auth') {
+          break
+        }
+        await sleep(this.clock, 2_000).catch(() => undefined)
+      }
+    }
+    return false
+  }
+
+  private releaseSession(): Promise<void> {
+    if (!this.releasing) {
+      this.releasing = this.doReleaseSession().finally(() => {
+        this.releasing = null
+      })
+    }
+    return this.releasing
+  }
+
+  private async doReleaseSession(): Promise<void> {
+    const session = this.session
+    this.clearIdleTimers()
+    if (!session) {
+      if (!this.active) {
+        this.setView({ phase: 'idle', jobId: null, warmUntil: null, nextRetryAt: null, attempt: 0 })
+      }
+      return
+    }
+    this.setView({ phase: 'releasing', jobId: null, message: 'Releasing the Colab GPU.', warmUntil: null, nextRetryAt: null, attempt: 0 })
+    session.holdAbort?.abort()
+    this.session = null
+    const deleted = await this.deleteOwnRuntime(session.name)
+    if (!deleted) {
+      // Still in knownRuntimes: the next start deletes it.
+      this.persisted.runtime = null
+      this.persisted.job = null
+      this.save()
+    }
+    this.setLink({ wsDown: false, httpDown: false, offline: false })
+    if (!this.active) {
+      this.setView({
+        phase: 'idle',
+        jobId: null,
+        message: deleted
+          ? 'No Colab GPU is in use.'
+          : 'NAM-BOT could not confirm that the Colab GPU was released; it keeps trying.',
+        guidance: deleted ? null : this.view.guidance
+      })
+    }
+    this.scheduleLeftoverCheck()
+  }
+
+  private afterJob(job: JobRun, result: ColabJobResult | null): void {
+    this.active = null
+    this.link = { wsDown: false, httpDown: false, offline: false }
+    if (job.detach) {
+      this.persistProgress(job, true)
+      return
+    }
+    this.persisted.job = null
+    this.save()
+    if (this.disposed) {
+      return
+    }
+    const failed = result === null || result.outcome === 'failed'
+    const guidance = result && result.outcome !== 'completed' ? result.guidance : null
+    // A runtime this job could not delete (a failed create or release) is retried by itself.
+    this.scheduleLeftoverCheck()
+    if (this.session) {
+      this.view = { ...this.view, guidance }
+      this.armKeepWarm(this.clock.now(), guidance)
+      return
+    }
+    this.setView({
+      phase: failed ? 'error' : 'idle',
+      jobId: null,
+      message: result && result.outcome !== 'completed' ? result.message : 'No Colab GPU is in use.',
+      guidance,
+      nextRetryAt: null,
+      attempt: 0,
+      warmUntil: null
+    })
+  }
+
+  // -------------------------------------------------------------------------------------
+  // The held websocket
+  // -------------------------------------------------------------------------------------
+
+  private startHold(session: Session): void {
+    session.holdAbort?.abort()
+    const kernelId = session.kernelId
+    if (!kernelId) {
+      return
+    }
+    const abort = new AbortController()
+    session.holdAbort = abort
+    session.holdConnects = 0
+    session.transport.holdConnection(kernelId, abort.signal, (message, kind) => {
+      this.onHoldEvent(session, abort, message, kind)
+    }).catch((error: unknown) => {
+      this.log.warn('The held Colab connection ended with an error:', describeError(error))
+    })
+  }
+
+  private onHoldEvent(session: Session, abort: AbortController, message: string, kind: HoldEventKind | undefined): void {
+    if (abort.signal.aborted || this.session !== session) {
+      return
+    }
+    if (kind === 'connected') {
+      session.holdConnects += 1
+      if (session.holdConnects > 1) {
+        this.log.info('Colab connection re-attached', { connects: session.holdConnects })
+        if (this.active) {
+          this.active.reconnectCount += 1
+        }
+      }
+      this.setLink({ wsDown: false })
+      return
+    }
+    if (kind === 'closed' || kind === 'failed') {
+      this.log.info(`Colab connection dropped: ${message}`)
+      this.setLink({ wsDown: true })
+      void this.confirmRuntimeAfterDrop(session)
+    }
+  }
+
+  /**
+   * A dropped connection is the first sign of a runtime that is gone. On real Colab the
+   * requests to such a runtime then hang until their time limits or answer 404, while the
+   * API says "not found" at once: so Colab is asked right away instead of after failed reads.
+   */
+  private async confirmRuntimeAfterDrop(session: Session): Promise<void> {
+    if (session.checkingGone || session.gone.signal.aborted || this.disposed) {
+      return
+    }
+    if (!this.active) {
+      await this.checkIdleRuntime()
+      return
+    }
+    session.checkingGone = true
+    try {
+      const verdict = await this.diagnose(session, null)
+      if (verdict === 'gone' && this.session === session && !session.gone.signal.aborted) {
+        this.log.info('Colab no longer has the runtime whose connection dropped', { name: session.name })
+        session.gone.abort()
+      }
+    } finally {
+      session.checkingGone = false
+    }
+  }
+
+  // -------------------------------------------------------------------------------------
+  // Talking to a runtime that may be slow, offline or gone
+  // -------------------------------------------------------------------------------------
+
+  private backoff(failures: number): number {
+    const steps = this.timings.reconnectBackoffMs
+    return steps[Math.min(Math.max(failures, 1), steps.length) - 1]
+  }
+
+  private lostReason(session: Session): ColabJobRestartReason {
+    const age = this.clock.now() - session.startedAt
+    return age >= maxSessionMs(this.auth.getTier()) - 10 * 60_000 ? 'session-limit' : 'runtime-reclaimed'
+  }
+
+  /** After a failure: does Colab still have the runtime, and can we reach Colab at all? */
+  private async diagnose(session: Session, error: unknown): Promise<Verdict> {
+    if (error !== null && classifyColabError(error) === 'auth') {
+      return 'auth'
+    }
+    try {
+      const runtime = await this.callApi(() => this.api.getRuntime(session.name))
+      return runtime.connectionInfo ? 'alive' : 'gone'
+    } catch (probeError) {
+      const kind = classifyColabError(probeError)
+      if (kind === 'not-found') return 'gone'
+      if (kind === 'auth') return 'auth'
+      return kind === 'network' ? 'offline' : 'unreachable'
+    }
+  }
+
+  /**
+   * Runs one idempotent operation against the runtime. Waits through offline periods,
+   * retries hiccups, and reports a reclaimed runtime as RuntimeLostError.
+   */
+  private async remote<T>(job: JobRun, session: Session, operation: () => Promise<T>): Promise<T> {
+    let failures = 0
+    for (;;) {
+      job.signal.throwIfAborted()
+      try {
+        const value = await this.untilCanceled(job, operation(), session)
+        if (failures > 0) {
+          this.setLink({ httpDown: false, offline: false })
+        }
+        return value
+      } catch (error) {
+        if (job.signal.aborted || isCanceled(error)) {
+          throw new CanceledError()
+        }
+        if (error instanceof RuntimeLostError || error instanceof JobFailure) {
+          throw error
+        }
+        failures += 1
+        const verdict = await this.diagnose(session, error)
+        if (verdict === 'gone') {
+          throw new RuntimeLostError(this.lostReason(session))
+        }
+        if (verdict === 'auth') {
+          throw error instanceof ColabAuthError ? error : new ColabAuthError('Google no longer accepts the saved sign-in', true)
+        }
+        if (verdict !== 'offline' && failures >= this.timings.maxRemoteRetries) {
+          throw error
+        }
+        this.log.warn(`Colab runtime call failed (${verdict}); retrying:`, describeError(error))
+        this.setLink({ httpDown: true, offline: verdict === 'offline' })
+        await sleep(this.clock, this.backoff(failures), job.signal)
+      }
+    }
+  }
+
+  /**
+   * The operation's result, or CanceledError as soon as the job is canceled. A call that is
+   * still out then ends by itself (every network call has a time limit) and its result is dropped.
+   */
+  private untilCanceled<T>(job: JobRun, operation: Promise<T>, session?: Session): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = (): void => reject(new CanceledError())
+      // The runtime is gone: a call that is still out to it has nothing left to wait for.
+      const onGone = (): void => reject(new RuntimeLostError(session ? this.lostReason(session) : 'runtime-reclaimed'))
+      if (job.signal.aborted) {
+        operation.catch(() => undefined)
+        onAbort()
+        return
+      }
+      if (session?.gone.signal.aborted) {
+        operation.catch(() => undefined)
+        onGone()
+        return
+      }
+      const release = (): void => {
+        job.signal.removeEventListener('abort', onAbort)
+        session?.gone.signal.removeEventListener('abort', onGone)
+      }
+      job.signal.addEventListener('abort', onAbort, { once: true })
+      session?.gone.signal.addEventListener('abort', onGone, { once: true })
+      operation.then((value) => {
+        release()
+        resolve(value)
+      }, (error: unknown) => {
+        release()
+        reject(error instanceof Error ? error : new Error(String(error)))
+      })
+    })
+  }
+
+  private async runCell(job: JobRun, session: Session, code: string, what: string): Promise<string> {
+    let output = ''
+    job.cellsRunning += 1
+    try {
+      const result = await this.remote(job, session, () => {
+        output = ''
+        return this.kernelOf(session).then((kernelId) => session.transport.execute(kernelId, code, {
+          onOutput: (text) => {
+            output += text
+          }
+        }, { timeoutMs: 20 * 60_000 }))
+      })
+      if (result.status !== 'ok') {
+        const detail = result.evalue ?? output.trim().split('\n').slice(-3).join(' ')
+        throw new JobFailure(`${what} failed on Colab${detail ? `: ${detail}` : '.'}`)
+      }
+      return output
+    } finally {
+      // Canceled mid-cell, the cell may still be running on the kernel: the count stays up so
+      // the cleanup after the cancel interrupts it.
+      if (!job.signal.aborted) {
+        job.cellsRunning -= 1
+      }
+    }
+  }
+
+  private async kernelOf(session: Session): Promise<string> {
+    if (!session.kernelId) {
+      throw new Error('The Colab runtime has no kernel')
+    }
+    return session.kernelId
+  }
+
+  // -------------------------------------------------------------------------------------
+  // Getting a runtime: waiting in line
+  // -------------------------------------------------------------------------------------
+
+  private refusalGuidance(kind: RefusalKind, gpu: string, retryAt: number): ColabGuidance {
+    const minutes = Math.max(0, retryAt - this.clock.now()) / 60_000
+    if (kind === 'runtimes-in-use') {
+      return runtimesInUseGuidance(minutes, this.settings.fallbackToLocal)
+    }
+    return kind === 'capacity'
+      ? capacityUnavailableGuidance(gpu, minutes, this.settings.fallbackToLocal)
+      : quotaExhaustedGuidance(this.auth.getTier(), minutes, this.settings.fallbackToLocal)
+  }
+
+  private queueDeadline(startedAt: number): number | null {
+    return this.settings.maxQueueWaitMinutes > 0 ? startedAt + this.settings.maxQueueWaitMinutes * 60_000 : null
+  }
+
+  /** Sleeps until the time, waking early (and returning) when the settings change. */
+  private async sleepUntil(job: JobRun, time: number): Promise<void> {
+    const local = new AbortController()
+    const wake = (): void => local.abort()
+    const onJobAbort = (): void => local.abort()
+    this.wakers.add(wake)
+    job.signal.addEventListener('abort', onJobAbort, { once: true })
+    try {
+      await sleep(this.clock, time - this.clock.now(), local.signal)
+    } catch (error) {
+      if (job.signal.aborted || !isCanceled(error)) {
+        throw new CanceledError()
+      }
+    } finally {
+      this.wakers.delete(wake)
+      job.signal.removeEventListener('abort', onJobAbort)
+    }
+  }
+
+  /** Waits out a refusal. Throws GaveUpWaitingError when the wait limit comes first. */
+  private async waitOutRefusal(job: JobRun, refusal: PersistedRefusal, gpu: string, startedAt: number): Promise<void> {
+    for (;;) {
+      job.signal.throwIfAborted()
+      const now = this.clock.now()
+      const deadline = this.queueDeadline(startedAt)
+      if (now >= refusal.retryAt) {
+        return
+      }
+      if (deadline !== null && now >= deadline) {
+        throw new GaveUpWaitingError(refusal.kind, now - startedAt)
+      }
+      const target = deadline !== null ? Math.min(refusal.retryAt, deadline) : refusal.retryAt
+      const givingUpFirst = target < refusal.retryAt
+      this.setView({
+        phase: 'waiting-for-capacity',
+        jobId: job.request.jobId,
+        message: givingUpFirst
+          ? (this.settings.fallbackToLocal
+              ? 'Colab has no GPU for this account yet; the job trains on this computer when the wait limit is reached.'
+              : 'Colab has no GPU for this account yet; waiting until the wait limit.')
+          : (refusal.kind === 'capacity'
+              ? `Colab has no ${gpu} GPU free right now; NAM-BOT asks again automatically.`
+              : refusal.kind === 'runtimes-in-use'
+                ? 'Another Colab session is using this account\'s allowance; NAM-BOT asks again automatically.'
+                : 'Colab is making this account wait for a GPU; NAM-BOT asks again automatically.'),
+        guidance: this.refusalGuidance(refusal.kind, gpu, refusal.retryAt),
+        nextRetryAt: iso(target),
+        attempt: refusal.attempt,
+        warmUntil: null
+      })
+      await this.sleepUntil(job, target)
+    }
+  }
+
+  private async paceCreates(job: JobRun): Promise<void> {
+    for (;;) {
+      const now = this.clock.now()
+      this.persisted.createTimes = this.persisted.createTimes.filter((time) => now - time < this.timings.createWindowMs)
+      const allowedAt = nextCreateAllowedAt(this.persisted.createTimes, now, this.timings)
+      if (allowedAt <= now) {
+        return
+      }
+      this.setView({
+        phase: 'waiting-for-capacity',
+        jobId: job.request.jobId,
+        message: 'NAM-BOT started several Colab GPUs in a short time and is pausing before asking for another one.',
+        guidance: quotaExhaustedGuidance(this.auth.getTier(), (allowedAt - now) / 60_000, this.settings.fallbackToLocal),
+        nextRetryAt: iso(allowedAt),
+        warmUntil: null
+      })
+      job.handlers.onLog('Pausing before asking Colab for another GPU, so the account is not locked out for asking too often.')
+      await this.sleepUntil(job, allowedAt)
+      job.signal.throwIfAborted()
+    }
+  }
+
+  private async waitForOnline(job: JobRun): Promise<void> {
+    let failures = 0
+    for (;;) {
+      job.signal.throwIfAborted()
+      try {
+        this.cachedSpecs = await this.callApi(() => this.api.listRuntimeSpecs())
+        this.setLink({ offline: false, httpDown: false })
+        return
+      } catch (error) {
+        const kind = classifyColabError(error)
+        if (kind === 'auth') {
+          throw error
+        }
+        failures += 1
+        if (kind !== 'network' && failures >= this.timings.maxRemoteRetries) {
+          throw error
+        }
+        this.setLink({ offline: kind === 'network' })
+        await sleep(this.clock, this.backoff(failures), job.signal)
+      }
+    }
+  }
+
+  private async tryCreate(job: JobRun, spec: ColabRuntimeSpecKey, attempt: number): Promise<CreateAttempt> {
+    const runtimeId = createRuntimeId()
+    const name = `runtimes/${runtimeId}`
+    // Remembered before the request, so a crash mid-create still leaves a name to clean up.
+    this.creating = name
+    this.persisted.knownRuntimes.push(name)
+    this.save()
+    this.setView({
+      phase: 'requesting-runtime',
+      jobId: job.request.jobId,
+      message: `Asking Colab for a ${gpuLabel(spec)} GPU.`,
+      guidance: this.standingGuidance(job),
+      nextRetryAt: null,
+      attempt,
+      warmUntil: null
+    })
+    try {
+      const runtime = await this.callApi(() => this.api.createRuntimeAndWait(spec, { runtimeId, signal: job.signal }))
+      job.signal.throwIfAborted()
+      return { kind: 'created', runtime }
+    } catch (error) {
+      this.creating = null
+      if (job.signal.aborted || isCanceled(error)) {
+        await this.deleteOwnRuntime(name)
+        throw new CanceledError()
+      }
+      const problem = classifyColabError(error)
+      this.log.info(`Colab did not create a runtime (${problem}):`, describeError(error))
+      if (problem === 'blocked') {
+        this.forgetRuntimeName(name)
+        this.persisted.blockedAt = iso(this.clock.now())
+        this.persisted.refusal = null
+        this.save()
+        throw new AccountBlockedError()
+      }
+      if (problem === 'quota' || problem === 'capacity' || problem === 'rate-limit' || problem === 'too-many') {
+        // Google: a refused creation created nothing.
+        this.forgetRuntimeName(name)
+        return { kind: 'refused', problem }
+      }
+      if (problem === 'auth') {
+        this.forgetRuntimeName(name)
+        throw error
+      }
+      if (problem === 'network') {
+        await this.waitForOnline(job)
+        // The request may have reached Colab before the connection dropped.
+        await this.deleteOwnRuntime(name)
+        return { kind: 'retry' }
+      }
+      await this.deleteOwnRuntime(name)
+      throw new JobFailure(`Colab could not start a GPU: ${describeError(error)}`)
+    }
+  }
+
+  private async acquireRuntime(job: JobRun): Promise<{ runtime: ColabRuntime; spec: ColabRuntimeSpecKey }> {
+    const startedAt = this.clock.now()
+    this.jobView(job, 'requesting-runtime', 'Checking which Colab GPUs this account can use.')
+    await this.waitForOnline(job)
+    const candidates = resolveGpuCandidates(this.cachedSpecs ?? [], this.settings.preferredGpu)
+    if (candidates.length === 0) {
+      throw new JobFailure('This Google account cannot use a Colab GPU right now. Check the account at colab.research.google.com, then try again.')
+    }
+    let refusal: PersistedRefusal | null = this.persisted.refusal && this.persisted.refusal.retryAt > startedAt ? this.persisted.refusal : null
+    let consecutive = refusal?.attempt ?? 0
+    let cleanedUp = false
+    let attempt = 0
+    if (refusal) {
+      job.handlers.onLog('Colab refused a GPU a short while ago; waiting before asking again.')
+    }
+    for (;;) {
+      if (refusal) {
+        await this.waitOutRefusal(job, refusal, gpuLabel(candidates[0]), startedAt)
+      }
+      await this.paceCreates(job)
+      attempt += 1
+      let problem: RefusalKind = 'capacity'
+      let again = false
+      for (let index = 0; index < candidates.length; index += 1) {
+        const result = await this.tryCreate(job, candidates[index], attempt)
+        if (result.kind === 'created') {
+          this.persisted.refusal = null
+          this.persisted.createTimes.push(this.clock.now())
+          this.save()
+          job.queueWaitMs += this.clock.now() - startedAt
+          return { runtime: result.runtime, spec: candidates[index] }
+        }
+        if (result.kind === 'retry') {
+          again = true
+          break
+        }
+        if (result.problem === 'too-many') {
+          // Google: free a runtime you created yourself. Only if one of ours was actually
+          // released is it worth asking again at once; otherwise the sessions are the user's.
+          const released = cleanedUp ? 0 : await this.cleanupOrphans()
+          cleanedUp = true
+          if (released > 0) {
+            job.handlers.onLog('Released a Colab GPU left over from an earlier NAM-BOT session; asking again.')
+            again = true
+          } else {
+            problem = 'runtimes-in-use'
+          }
+          break
+        }
+        problem = result.problem
+        if (problem === 'capacity' && index < candidates.length - 1) {
+          job.handlers.onLog(`Colab has no ${gpuLabel(candidates[index])} GPU free; trying ${gpuLabel(candidates[index + 1])} instead.`)
+          continue
+        }
+        break
+      }
+      if (again) {
+        refusal = null
+        continue
+      }
+      consecutive += 1
+      const kind: RefusalKind = problem
+      const now = this.clock.now()
+      const retryAt = now + refusalRetryDelayMs(kind, consecutive, this.timings)
+      refusal = { at: now, kind, retryAt, attempt: consecutive }
+      this.persisted.refusal = refusal
+      this.save()
+      const deadline = this.queueDeadline(startedAt)
+      if (deadline !== null && now >= deadline) {
+        throw new GaveUpWaitingError(kind, now - startedAt)
+      }
+      const minutes = Math.round((retryAt - now) / 60_000)
+      job.handlers.onLog(kind === 'capacity'
+        ? `Colab has no ${gpuLabel(candidates[0])} GPU free right now. NAM-BOT keeps the job in line and asks again in ${minutes} minutes.`
+        : kind === 'runtimes-in-use'
+          ? `This Google account already has as many Colab sessions open as Colab allows, and none is NAM-BOT's. Close the ones you do not need; NAM-BOT asks again in ${minutes} minutes.`
+          : `Colab is not giving this account a GPU right now. NAM-BOT keeps the job in line and asks again in ${minutes} minutes.`)
+    }
+  }
+
+  private async openSession(job: JobRun, runtime: ColabRuntime, spec: ColabRuntimeSpecKey): Promise<Session> {
+    const session: Session = {
+      name: runtime.name,
+      gpu: gpuLabel(spec),
+      spec,
+      startedAt: this.clock.now(),
+      transport: this.deps.createTransport(runtime),
+      kernelId: null,
+      installedSpec: null,
+      holdAbort: null,
+      holdConnects: 0,
+      gone: new AbortController(),
+      checkingGone: false
+    }
+    this.session = session
+    this.saveRuntime(session)
+    this.creating = null
+    this.jobView(job, 'starting-runtime', `Colab assigned a ${session.gpu} GPU; starting it.`)
+    job.handlers.onLog(`Colab assigned a ${session.gpu} GPU.`)
+    try {
+      await this.remote(job, session, () => session.transport.waitForServer())
+      await this.ensureKernel(job, session)
+      return session
+    } catch (error) {
+      if (error instanceof RuntimeLostError) {
+        this.dropSession(session)
+      } else {
+        // A half-started runtime is not left behind.
+        session.holdAbort?.abort()
+        this.session = null
+        await this.deleteOwnRuntime(session.name)
+      }
+      throw error
+    }
+  }
+
+  private async ensureKernel(job: JobRun, session: Session): Promise<void> {
+    if (session.kernelId) {
+      return
+    }
+    session.kernelId = await this.remote(job, session, () => session.transport.createKernel())
+    this.saveRuntime(session)
+    this.startHold(session)
+  }
+
+  private async ensureSession(job: JobRun, startingFresh: boolean): Promise<Session> {
+    if (this.releasing) {
+      await this.releasing
+    }
+    if (!this.session && this.persisted.runtime) {
+      await this.adoptSavedRuntime()
+      this.clearIdleTimers()
+    }
+    let session = this.session
+    if (session) {
+      this.jobView(job, 'starting-runtime', 'Checking the Colab GPU from the previous job.')
+      const current = session
+      try {
+        await this.remote(job, current, async () => {
+          const verdict = await this.diagnose(current, null)
+          if (verdict === 'gone') throw new RuntimeLostError('runtime-reclaimed')
+          if (verdict !== 'alive') throw new Error(`Colab is not reachable (${verdict})`)
+        })
+      } catch (error) {
+        if (!(error instanceof RuntimeLostError)) {
+          throw error
+        }
+        job.handlers.onLog('Colab took the idle GPU back in the meantime; asking for a new one.')
+        this.dropSession(current)
+        session = null
+      }
+    }
+    if (session && startingFresh) {
+      const remaining = session.startedAt + maxSessionMs(this.auth.getTier()) - this.clock.now()
+      if (remaining < this.timings.minRemainingForNewJobMs) {
+        job.handlers.onLog('This Colab session is close to its time limit, so NAM-BOT gets a fresh GPU for this job.')
+        await this.releaseSession()
+        session = null
+      }
+    }
+    if (!session) {
+      const { runtime, spec } = await this.acquireRuntime(job)
+      session = await this.openSession(job, runtime, spec)
+    }
+    await this.ensureKernel(job, session)
+    job.gpu = session.gpu
+    return session
+  }
+
+  // -------------------------------------------------------------------------------------
+  // One job on a ready runtime
+  // -------------------------------------------------------------------------------------
+
+  private async uploadCached(job: JobRun, session: Session, localPath: string): Promise<string> {
+    if (!existsSync(localPath)) {
+      throw new JobFailure(`The capture file was not found on this computer: ${localPath}`)
+    }
+    const stats = statSync(localPath)
+    const name = basename(localPath).replace(/[^A-Za-z0-9._-]/g, '_')
+    const key = createHash('sha1').update(`${name}|${stats.size}|${Math.round(stats.mtimeMs)}`).digest('hex').slice(0, 16)
+    const directory = `${REMOTE_ROOT}/data/${key}`
+    const remotePath = `${directory}/${name}`
+    const existing = await this.remote(job, session, () => session.transport.stat(remotePath))
+    if (existing && existing.size === stats.size) {
+      return remotePath
+    }
+    await this.remote(job, session, () => session.transport.makeDirectories(directory))
+    let lastPercent = -10
+    await this.remote(job, session, () => session.transport.uploadFile(localPath, remotePath, (sent, total) => {
+      const percent = total > 0 ? Math.round((sent / total) * 100) : 100
+      if (percent - lastPercent >= 5 || percent === 100) {
+        lastPercent = percent
+        this.jobView(job, 'preparing', `Uploading ${basename(localPath)} to Colab: ${percent}%`)
+      }
+    }))
+    return remotePath
+  }
+
+  private localPath(job: JobRun, ...parts: string[]): string {
+    return join(job.request.workspaceDir, ...parts)
+  }
+
+  private async prepareAndStart(job: JobRun, session: Session, restart: boolean): Promise<void> {
+    const { request, handlers, paths } = job
+    const transport = session.transport
+    this.jobView(job, 'preparing', 'Preparing the Colab GPU for training.')
+    mkdirSync(request.workspaceDir, { recursive: true })
+
+    // Whatever an earlier job or session left running would hold up this job's cells.
+    const kernelState = await this.remote(job, session, async () => transport.getKernelState(await this.kernelOf(session)))
+    if (kernelState !== 'idle' && kernelState !== 'starting') {
+      await this.stopKernelWork(session, null)
+      if (this.session !== session) {
+        throw new RuntimeLostError('runtime-reclaimed')
+      }
+      await this.ensureKernel(job, session)
+    }
+
+    const packageSpec = request.namPackageSpec ?? DEFAULT_NAM_PACKAGE_SPEC
+    if (session.installedSpec !== packageSpec) {
+      handlers.onLog('Installing Neural Amp Modeler on the Colab GPU...')
+      this.jobView(job, 'preparing', 'Installing Neural Amp Modeler on the Colab GPU.')
+      await this.runCell(job, session, installCell(packageSpec), 'Installing Neural Amp Modeler')
+      session.installedSpec = packageSpec
+      this.saveRuntime(session)
+    }
+
+    handlers.onLog('Uploading the capture audio to Colab...')
+    const inputRemote = await this.uploadCached(job, session, request.job.inputAudioPath)
+    const outputRemote = await this.uploadCached(job, session, request.job.outputAudioPath)
+
+    const resume = restart && !job.noResume ? job.resume : null
+    this.jobView(job, 'preparing', 'Setting up the training on the Colab GPU.')
+    await this.remote(job, session, () => transport.makeDirectories(paths.workspace))
+    await this.runCell(job, session, resetJobCell(absolute(paths.workspace), resume === null), 'Preparing the training folder')
+
+    let jobSpec: JobSpec = request.job
+    const latencyLocked = request.preset.lockedJobFields.includes('latencySamples')
+    if ((request.analyzeLatencyRemotely ?? true) && jobSpec.trainingOverrides.latencyMode === 'auto' && !latencyLocked) {
+      if (job.latencySamples === null) {
+        handlers.onLog('Auto-aligning input/output latency with the NAM analyzer on Colab...')
+        const output = await this.runCell(job, session, latencyCell(absolute(inputRemote), absolute(outputRemote)), 'The NAM latency analyzer')
+        const analysis = parseLatencyOutput(output)
+        handlers.onLatencyAnalysis?.(analysis)
+        if (!analysis.ok || analysis.recommendedLatency === null) {
+          throw new JobFailure(`Auto latency alignment failed: ${analysis.errorMessage ?? 'NAM could not calculate a recommended delay. Switch latency to Manual and enter a value.'}`)
+        }
+        job.latencySamples = Math.round(analysis.recommendedLatency)
+      }
+      jobSpec = { ...jobSpec, trainingOverrides: { ...jobSpec.trainingOverrides, latencySamples: job.latencySamples } }
+    }
+
+    const remoteJob: JobSpec = {
+      ...jobSpec,
+      inputAudioPath: absolute(inputRemote),
+      outputAudioPath: absolute(outputRemote),
+      outputRootDir: absolute(paths.outputs)
+    }
+    const configs = resolveJobConfigs(remoteJob, request.preset)
+    let learningConfig = withGpuTrainer(configs.learningConfig)
+
+    const localEsr = this.localPath(job, TRAINING_METRICS_FILENAME)
+    let resumeCheckpoint: string | null = null
+    if (resume) {
+      const resumeRoot = this.localPath(job, RESUME_DIR)
+      for (const relative of listFilesRecursive(resumeRoot)) {
+        const remotePath = `${paths.workspace}/${relative}`
+        await this.remote(job, session, () => transport.makeDirectories(dirname(remotePath)))
+        await this.remote(job, session, () => transport.uploadFile(join(resumeRoot, relative), remotePath))
+      }
+      resumeCheckpoint = absolute(`${paths.workspace}/${resume.relativePath}`)
+      const fitKwargs = isRecord(learningConfig.trainer_fit_kwargs) ? learningConfig.trainer_fit_kwargs : {}
+      learningConfig = { ...learningConfig, trainer_fit_kwargs: { ...fitKwargs, ckpt_path: resumeCheckpoint } }
+      const kept = truncateEsrHistory(existsSync(localEsr) ? readFileSync(localEsr, 'utf8') : '', resume.epochs)
+      writeFileSync(localEsr, kept, 'utf8')
+      await this.remote(job, session, () => transport.uploadText(paths.esr, kept))
+      job.esrOffset = Buffer.byteLength(kept, 'utf8')
+      job.epochsCompleted = resume.epochs
+      job.usedResume = true
+    } else {
+      writeFileSync(localEsr, '', 'utf8')
+      rmSync(this.localPath(job, RESUME_DIR), { recursive: true, force: true })
+      job.mirrored.clear()
+      job.resume = null
+      job.esrOffset = 0
+      job.epochsCompleted = 0
+      job.lastEsr = null
+      job.usedResume = false
+    }
+    job.esrTail = ''
+    job.logOffset = 0
+    job.readyMirrored = false
+    job.convergenceText = ''
+    job.pendingControls.clear()
+    job.cellResult = null
+    job.cellEndedAt = null
+    rmSync(this.localPath(job, CONTROLS_DIR, 'ready.json'), { force: true })
+
+    const uploads: Array<[string, string]> = [
+      ['data.json', JSON.stringify(configs.dataConfig, null, 2)],
+      ['model.json', JSON.stringify(configs.modelConfig, null, 2)],
+      ['learning.json', JSON.stringify(learningConfig, null, 2)],
+      ['stopping-policy.json', JSON.stringify(normalizeStoppingPolicyForTraining(request.job.stopping))],
+      ['train-with-metrics.py', buildTrainingMetricsScript()]
+    ]
+    for (const [name, text] of uploads) {
+      await this.remote(job, session, () => transport.uploadText(`${paths.workspace}/${name}`, text))
+    }
+
+    const args: TrainingCellArgs = {
+      workspaceDir: absolute(paths.workspace),
+      launcherPath: absolute(`${paths.workspace}/train-with-metrics.py`),
+      dataConfigPath: absolute(`${paths.workspace}/data.json`),
+      modelConfigPath: absolute(`${paths.workspace}/model.json`),
+      learningConfigPath: absolute(`${paths.workspace}/learning.json`),
+      outputRootDir: absolute(paths.outputs),
+      noShow: true,
+      noPlots: request.noPlots,
+      logPath: absolute(paths.log),
+      exitCodePath: absolute(paths.exitCode)
+    }
+    handlers.onLog(resume
+      ? `Continuing NAM training on the Colab ${session.gpu} GPU from epoch ${resume.epochs}...`
+      : `Starting NAM training on the Colab ${session.gpu} GPU...`)
+    await this.startTrainingCell(job, session, trainingCell(args, resumeCheckpoint))
+    job.cellStarted = true
+    this.persistProgress(job, true)
+    const info = this.runtimeInfo(session)
+    if (info) {
+      handlers.onStarted({ runtime: info, resumed: false })
+    }
+  }
+
+  /** Sends the training cell. It resolves once the kernel has the request; the cell runs on. */
+  private async startTrainingCell(job: JobRun, session: Session, code: string): Promise<void> {
+    await this.remote(job, session, async () => {
+      const kernelId = await this.kernelOf(session)
+      await new Promise<void>((resolve, reject) => {
+        let sent = false
+        session.transport.execute(kernelId, code, {
+          onOpen: () => {
+            sent = true
+            resolve()
+          }
+        }).then((result) => {
+          job.cellResult = result
+          job.cellEndedAt = this.clock.now()
+          resolve()
+        }, (error: unknown) => {
+          if (sent) {
+            // Only this socket closed; the cell keeps running and is followed over HTTP.
+            this.log.info('The training cell\'s own connection closed:', describeError(error))
+            return
+          }
+          reject(error instanceof Error ? error : new Error(String(error)))
+        })
+      })
+    })
+  }
+
+  private async readExitCode(session: Session, paths: RemoteJobPaths): Promise<number | null> {
+    const bytes = await session.transport.readFrom(paths.exitCode, 0)
+    if (!bytes || bytes.length === 0) {
+      return null
+    }
+    const code = Number.parseInt(bytes.toString('utf8').trim(), 10)
+    return Number.isFinite(code) ? code : null
+  }
+
+  private async syncSidecars(job: JobRun, session: Session, final: boolean): Promise<void> {
+    const { paths } = job
+    const transport = session.transport
+    const esr = await transport.readFrom(paths.esr, job.esrOffset)
+    if (esr && esr.length > 0) {
+      appendFileSync(this.localPath(job, TRAINING_METRICS_FILENAME), esr)
+      job.esrOffset += esr.length
+      job.esrTail = (job.esrTail + esr.toString('utf8')).slice(-8192)
+      const tail = parseEsrTail(job.esrTail)
+      if (tail && (tail.epoch !== job.epochsCompleted || tail.esr !== job.lastEsr)) {
+        job.epochsCompleted = tail.epoch
+        job.lastEsr = tail.esr
+        job.handlers.onEpochProgress?.(tail.epoch, tail.esr)
+      }
+    }
+    // The queue removes the local copies when a run (re)starts, so "missing here" means "mirror again".
+    const localReady = this.localPath(job, CONTROLS_DIR, 'ready.json')
+    if (!job.readyMirrored || !existsSync(localReady)) {
+      const ready = await transport.readFrom(`${paths.controls}/ready.json`, 0)
+      job.readyMirrored = ready !== null && ready.length > 0
+      if (ready && job.readyMirrored) {
+        atomicWrite(localReady, ready)
+      }
+    }
+    if (job.readyMirrored) {
+      const localConvergence = this.localPath(job, CONTROLS_DIR, 'convergence.json')
+      const convergence = await transport.readFrom(`${paths.controls}/convergence.json`, 0)
+      const text = convergence ? convergence.toString('utf8') : ''
+      if (text.length > 0 && (text !== job.convergenceText || !existsSync(localConvergence))) {
+        job.convergenceText = text
+        atomicWrite(localConvergence, text)
+      }
+    }
+    if (final) {
+      const evidence = await transport.readFrom(paths.evidence, 0)
+      if (evidence && evidence.length > 0) {
+        const localPath = this.localPath(job, 'final-report-evidence.json')
+        atomicWrite(localPath, evidence)
+        job.downloads.push({ remotePath: paths.evidence, localPath, bytes: evidence.length })
+      }
+    }
+  }
+
+  /** Passes live export/finish requests from the local workspace to the trainer and back. */
+  private async forwardControls(job: JobRun, session: Session): Promise<void> {
+    const transport = session.transport
+    const localDir = this.localPath(job, CONTROLS_DIR)
+    const requestPath = join(localDir, 'request.json')
+    if (job.readyMirrored && existsSync(requestPath)) {
+      const text = readFileSync(requestPath, 'utf8')
+      let id: unknown = null
+      try {
+        const parsed: unknown = JSON.parse(text)
+        id = isRecord(parsed) ? parsed.id : null
+      } catch {
+        return
+      }
+      await transport.uploadText(`${job.paths.controls}/request.json`, text)
+      rmSync(requestPath, { force: true })
+      if (typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id)) {
+        job.pendingControls.set(id, this.clock.now() + 10 * 60_000)
+      }
+    }
+    for (const [id, expiresAt] of [...job.pendingControls]) {
+      const response = await transport.readFrom(`${job.paths.controls}/${id}.json`, 0)
+      if (response && response.length > 0) {
+        const remoteDir = `${job.paths.controls}/${id}`
+        if (await transport.stat(remoteDir)) {
+          for (const entry of await transport.listDirectory(remoteDir)) {
+            if (entry.type === 'file') {
+              mkdirSync(join(localDir, id), { recursive: true })
+              await transport.downloadFile(entry.path, join(localDir, id, entry.name))
+            }
+          }
+        }
+        // The response last: the queue reads the model as soon as it sees the response.
+        atomicWrite(join(localDir, `${id}.json`), response)
+        job.pendingControls.delete(id)
+      } else if (this.clock.now() > expiresAt) {
+        job.pendingControls.delete(id)
+      }
+    }
+  }
+
+  /** Copies the trainer's checkpoints here so a reclaimed runtime does not cost the whole run. */
+  private async mirrorCheckpoints(job: JobRun, session: Session): Promise<void> {
+    const transport = session.transport
+    const found = new Map<string, string>()
+    const walk = async (directory: string, depth: number): Promise<void> => {
+      for (const entry of await transport.listDirectory(directory)) {
+        const path = entry.path.replace(/^\/+/, '')
+        if (entry.type === 'directory') {
+          if (depth < 6) await walk(path, depth + 1)
+        } else if (basename(directory) === 'checkpoints' && path.startsWith(`${job.paths.workspace}/`)) {
+          found.set(path.slice(job.paths.workspace.length + 1), path)
+        }
+      }
+    }
+    if (!(await transport.stat(job.paths.outputs))) {
+      return
+    }
+    await walk(job.paths.outputs, 0)
+    const root = this.localPath(job, RESUME_DIR)
+    let vanished = false
+    for (const [relative, remotePath] of found) {
+      // Checkpoint names change with every save; small JSON side files are rewritten in place.
+      if (job.mirrored.has(relative) && relative.endsWith('.ckpt')) {
+        continue
+      }
+      const target = join(root, relative)
+      mkdirSync(dirname(target), { recursive: true })
+      try {
+        await transport.downloadFile(remotePath, `${target}.part`)
+      } catch (error) {
+        rmSync(`${target}.part`, { force: true })
+        // The trainer replaces its last checkpoint after every epoch, so a file can be gone
+        // again between the listing and the download. That is not a connection problem.
+        if ((await transport.stat(remotePath)) !== null) {
+          throw error
+        }
+        vanished = true
+        continue
+      }
+      renameSync(`${target}.part`, target)
+      job.mirrored.add(relative)
+    }
+    if (vanished) {
+      // The copies from the previous round still form a complete resume point; the next round
+      // replaces them.
+      return
+    }
+    for (const relative of [...job.mirrored]) {
+      if (!found.has(relative)) {
+        rmSync(join(root, relative), { force: true })
+        job.mirrored.delete(relative)
+      }
+    }
+    let best: ResumePoint | null = null
+    for (const relative of job.mirrored) {
+      const epochs = completedEpochsOfCheckpoint(basename(relative))
+      if (epochs !== null && (best === null || epochs > best.epochs)) {
+        best = { relativePath: relative, epochs }
+      }
+    }
+    job.resume = best
+  }
+
+  private checkSessionLimit(job: JobRun, session: Session): void {
+    if (job.warnedLimit) {
+      return
+    }
+    const tier = this.auth.getTier()
+    const limit = maxSessionMs(tier)
+    const remaining = session.startedAt + limit - this.clock.now()
+    if (remaining > this.timings.sessionWarnMs) {
+      return
+    }
+    job.warnedLimit = true
+    const guidance = sessionLimitGuidance(tier, Math.max(1, remaining / 60_000), Math.round(limit / 3_600_000))
+    job.restartGuidance = guidance
+    job.handlers.onLog('This Colab session is close to its time limit. If Colab ends it, NAM-BOT continues on a new GPU from the last saved checkpoint.')
+    this.setView({ guidance })
+  }
+
+  private async drainLog(job: JobRun, session: Session, decoder: StringDecoder): Promise<void> {
+    for (let round = 0; round < 50; round += 1) {
+      const bytes = await session.transport.readFrom(job.paths.log, job.logOffset)
+      if (!bytes || bytes.length === 0) {
+        break
+      }
+      job.logOffset += bytes.length
+      job.handlers.onTerminalData(decoder.write(bytes))
+    }
+    const rest = decoder.end()
+    if (rest.length > 0) {
+      job.handlers.onTerminalData(rest)
+    }
+  }
+
+  /** Follows the running trainer until it writes its exit code. */
+  private async followTraining(job: JobRun, session: Session): Promise<number> {
+    const { paths } = job
+    const transport = session.transport
+    const decoder = new StringDecoder('utf8')
+    const started = this.clock.now()
+    let lastExitCheck = 0
+    let lastSidecar = started
+    let lastCheckpoint = started
+    let lastKernelCheck = started
+    let idleStrikes = 0
+    let failures = 0
+    let announcedDrop = false
+    this.jobView(job, 'training', `Training on the Colab ${session.gpu} GPU.`)
+    for (;;) {
+      job.signal.throwIfAborted()
+      try {
+        // One round of polling. A cancel does not wait for a call that is still out.
+        const finished = await this.untilCanceled(job, (async (): Promise<number | null> => {
+          const bytes = await transport.readFrom(paths.log, job.logOffset)
+          if (bytes === null && job.logOffset > 0) {
+            throw new Error('The training log is not readable on the runtime')
+          }
+          const gotOutput = bytes !== null && bytes.length > 0
+          if (bytes && gotOutput) {
+            job.logOffset += bytes.length
+            job.handlers.onTerminalData(decoder.write(bytes))
+          }
+          let now = this.clock.now()
+          if (!gotOutput || now - lastExitCheck >= this.timings.exitCheckMs) {
+            lastExitCheck = now
+            const exitCode = await this.readExitCode(session, paths)
+            if (exitCode !== null) {
+              await this.drainLog(job, session, decoder)
+              return exitCode
+            }
+            if (job.cellEndedAt !== null && now - job.cellEndedAt >= this.timings.exitCheckMs) {
+              const detail = job.cellResult?.evalue ?? job.cellResult?.ename ?? 'the trainer did not report an exit code'
+              throw new JobFailure(`The training could not run on Colab: ${detail}`)
+            }
+          }
+          await this.forwardControls(job, session)
+          if (now - lastSidecar >= this.timings.sidecarPollMs) {
+            lastSidecar = now
+            await this.syncSidecars(job, session, false)
+          }
+          const mirrorEvery = job.warnedLimit ? Math.min(this.timings.checkpointMirrorMs, 2 * 60_000) : this.timings.checkpointMirrorMs
+          if (now - lastCheckpoint >= mirrorEvery) {
+            lastCheckpoint = now
+            try {
+              await this.mirrorCheckpoints(job, session)
+            } catch (error) {
+              // A failed copy costs nothing now: the previous copies stay, the next round tries
+              // again, and a connection that is really down shows in the next read of the log.
+              this.log.warn('Copying the training checkpoints from Colab failed; trying again later:', describeError(error))
+            }
+          }
+          now = this.clock.now()
+          if (now - lastKernelCheck >= this.timings.kernelCheckMs) {
+            lastKernelCheck = now
+            const state = await transport.getKernelState(await this.kernelOf(session))
+            idleStrikes = state === 'busy' ? 0 : idleStrikes + 1
+            if (idleStrikes >= 2) {
+              const exitCode = await this.readExitCode(session, paths)
+              if (exitCode !== null) {
+                await this.drainLog(job, session, decoder)
+                return exitCode
+              }
+              // A runtime that is gone answers like a missing kernel; ask Colab which it is.
+              throw new RuntimeLostError((await this.diagnose(session, null)) === 'gone' ? this.lostReason(session) : 'kernel-lost')
+            }
+          }
+          this.checkSessionLimit(job, session)
+          if (failures > 0) {
+            failures = 0
+            this.setLink({ httpDown: false, offline: false })
+            if (announcedDrop) {
+              announcedDrop = false
+              job.handlers.onLog('Reconnected to Colab; caught up on the training output.')
+            }
+          }
+          this.persistProgress(job)
+          return null
+        })(), session)
+        if (finished !== null) {
+          return finished
+        }
+      } catch (error) {
+        if (job.signal.aborted || isCanceled(error)) {
+          throw new CanceledError()
+        }
+        if (error instanceof RuntimeLostError || error instanceof JobFailure) {
+          throw error
+        }
+        failures += 1
+        if (failures <= 3 || failures % 10 === 0) {
+          this.log.warn(`Following the training on Colab failed (${failures} in a row):`, describeError(error))
+        }
+        if (failures >= 2) {
+          const verdict = await this.diagnose(session, error)
+          this.log.info(`Colab says about the runtime after ${failures} failed reads: ${verdict}`)
+          if (verdict === 'gone') {
+            throw new RuntimeLostError(this.lostReason(session))
+          }
+          if (verdict === 'auth') {
+            throw error instanceof ColabAuthError ? error : new ColabAuthError('Google no longer accepts the saved sign-in', true)
+          }
+          if (verdict === 'alive' && failures >= this.timings.maxFollowFailures) {
+            throw new RuntimeLostError('kernel-lost')
+          }
+          this.setLink({ httpDown: true, offline: verdict === 'offline' })
+          if (!announcedDrop) {
+            announcedDrop = true
+            job.handlers.onLog(verdict === 'offline'
+              ? 'This computer lost its internet connection. Training keeps running on Colab; NAM-BOT reconnects when the connection is back.'
+              : 'The connection to the Colab GPU dropped. Training keeps running there; NAM-BOT is reconnecting.')
+          }
+        }
+        await sleep(this.clock, this.backoff(failures), job.signal)
+        continue
+      }
+      await sleep(this.clock, this.timings.logPollMs, job.signal)
+    }
+  }
+
+  private async downloadTree(job: JobRun, session: Session, remoteDir: string, localDir: string, depth: number): Promise<void> {
+    mkdirSync(localDir, { recursive: true })
+    const entries = await this.remote(job, session, () => session.transport.listDirectory(remoteDir))
+    for (const entry of entries) {
+      const localPath = join(localDir, entry.name)
+      if (entry.type === 'directory') {
+        if (depth < 8) {
+          await this.downloadTree(job, session, entry.path, localPath, depth + 1)
+        }
+        continue
+      }
+      if (entry.size !== null && entry.size > MAX_DOWNLOAD_BYTES) {
+        this.log.warn('Skipped a very large file on the Colab runtime', { path: entry.path, size: entry.size })
+        continue
+      }
+      const bytes = await this.remote(job, session, () => session.transport.downloadFile(entry.path, localPath))
+      job.downloads.push({ remotePath: entry.path, localPath, bytes })
+    }
+  }
+
+  private async downloadResults(job: JobRun, session: Session): Promise<void> {
+    this.jobView(job, 'downloading', 'Downloading the model and training records from Colab.')
+    job.handlers.onLog('Downloading the model and training records from Colab...')
+    await this.remote(job, session, () => this.syncSidecars(job, session, true))
+    const entries = await this.remote(job, session, () => session.transport.listDirectory(job.paths.outputs))
+    const outputRoot = job.request.outputRootDir
+    mkdirSync(outputRoot, { recursive: true })
+    // A continued run leaves the earlier attempt's folder (checkpoints only) beside its own.
+    const runFolders = entries.filter((entry) => entry.type === 'directory').sort((a, b) => a.name.localeCompare(b.name))
+    const runFolder = runFolders[runFolders.length - 1]
+    for (const entry of entries) {
+      if (entry.type !== 'directory' && (entry.size === null || entry.size <= MAX_DOWNLOAD_BYTES)) {
+        const localPath = join(outputRoot, entry.name)
+        const bytes = await this.remote(job, session, () => session.transport.downloadFile(entry.path, localPath))
+        job.downloads.push({ remotePath: entry.path, localPath, bytes })
+      }
+    }
+    if (runFolder) {
+      await this.downloadTree(job, session, runFolder.path, join(outputRoot, runFolder.name), 0)
+    }
+    // Free the runtime's disk for the next job; the uploaded audio stays cached.
+    try {
+      await session.transport.execute(await this.kernelOf(session), removeJobCell(absolute(job.paths.workspace)), {}, { timeoutMs: 60_000 })
+    } catch (error) {
+      this.log.info('Could not tidy the job folder on the Colab runtime:', describeError(error))
+    }
+    rmSync(this.localPath(job, RESUME_DIR), { recursive: true, force: true })
+  }
+
+  // -------------------------------------------------------------------------------------
+  // Stopping work on the kernel
+  // -------------------------------------------------------------------------------------
+
+  /** Interrupts whatever runs in the kernel and waits for it to end; replaces a stuck kernel. */
+  private async stopKernelWork(session: Session, exitCodePath: string | null): Promise<void> {
+    const kernelId = session.kernelId
+    if (!kernelId) {
+      return
+    }
+    const transport = session.transport
+    const deadline = this.clock.now() + this.timings.cancelGraceMs
+    try {
+      await transport.interruptKernel(kernelId)
+      for (;;) {
+        const exited = exitCodePath !== null && (await transport.readFrom(exitCodePath, 0)) !== null
+        if (exited || (await transport.getKernelState(kernelId)) === 'idle') {
+          return
+        }
+        if (this.clock.now() >= deadline) {
+          break
+        }
+        await sleep(this.clock, 2_000)
+      }
+      this.log.warn('The Colab kernel did not stop in time; replacing it')
+      await transport.deleteKernel(kernelId)
+    } catch (error) {
+      this.log.warn('Could not stop the work on the Colab runtime cleanly:', describeError(error))
+      if ((await this.diagnose(session, error)) === 'gone') {
+        this.dropSession(session)
+        return
+      }
+    }
+    // A new kernel is created for the next job; installed packages stay on the runtime.
+    session.holdAbort?.abort()
+    session.kernelId = null
+    if (this.session === session) {
+      this.saveRuntime(session)
+    }
+  }
+
+  private async cleanupCanceled(job: JobRun): Promise<void> {
+    const session = this.session
+    if (job.skipCleanup || !session) {
+      return
+    }
+    if (job.cellStarted || job.cellsRunning > 0) {
+      this.setView({ phase: 'releasing', message: 'Stopping the training on Colab.' })
+      await this.stopKernelWork(session, job.cellStarted ? job.paths.exitCode : null)
+    }
+  }
+
+  // -------------------------------------------------------------------------------------
+  // The job from start to result
+  // -------------------------------------------------------------------------------------
+
+  private result(job: JobRun, outcome: ColabJobOutcome, exitCode: number | null, message: string, guidance: ColabGuidance | null): ColabJobResult {
+    return {
+      outcome,
+      exitCode,
+      message,
+      guidance,
+      downloadedFiles: job.downloads,
+      epochsCompleted: job.epochsCompleted,
+      lastEsr: job.lastEsr,
+      gpu: job.gpu,
+      reconnectCount: job.reconnectCount,
+      restartCount: job.restartCount,
+      queueWaitMs: job.queueWaitMs,
+      startedAt: iso(job.startedAt),
+      finishedAt: iso(this.clock.now())
+    }
+  }
+
+  /** Records a restart and tells the queue. Returns false when the job has run out of restarts. */
+  private noteRestart(job: JobRun, reason: ColabJobRestartReason, tier: ColabTier, detail: string): boolean {
+    job.restartCount += 1
+    if (job.restartCount > this.timings.maxJobRestarts) {
+      return false
+    }
+    const resume = job.noResume ? null : job.resume
+    const restart: ColabJobRestart = {
+      reason,
+      resumedFromCheckpoint: resume !== null,
+      resumedFromEpoch: resume?.epochs ?? 0,
+      restartCount: job.restartCount,
+      message: resume
+        ? `${detail} NAM-BOT continues the training from the checkpoint saved at epoch ${resume.epochs}.`
+        : `${detail} NAM-BOT starts the training again from the beginning.`
+    }
+    job.restartGuidance = runtimeReclaimedGuidance(resume?.epochs ?? null, tier)
+    job.cellStarted = false
+    job.warnedLimit = false
+    this.persisted.job = null
+    this.save()
+    job.handlers.onLog(restart.message)
+    job.handlers.onRestarted?.(restart)
+    return true
+  }
+
+  private async executeJob(job: JobRun): Promise<ColabJobResult> {
+    const { request, handlers } = job
+    let exitCode: number | null = null
+    try {
+      await this.startup
+      job.signal.throwIfAborted()
+      if (!this.auth.isSignedIn()) {
+        return this.result(job, 'failed', null, 'Sign in to Google before training on Colab.', notSignedInGuidance())
+      }
+      if (this.persisted.blockedAt !== null) {
+        // Google blocked this account earlier: do not ask Colab again on our own.
+        throw new AccountBlockedError()
+      }
+      mkdirSync(request.workspaceDir, { recursive: true })
+      mkdirSync(request.outputRootDir, { recursive: true })
+      if (this.auth.getTier() === 'unknown') {
+        await this.auth.refreshTier()
+      }
+      let mode: 'fresh' | 'reattach' | 'restart' = 'fresh'
+      const saved = this.persisted.job
+      if (saved) {
+        if (!this.session && this.persisted.runtime) {
+          // Whether the saved training can be re-attached is only known once Colab answers.
+          await this.waitForOnline(job)
+          await this.adoptSavedRuntime()
+        }
+        this.clearIdleTimers()
+        const session = this.session
+        if (saved.jobId === request.jobId && session?.kernelId) {
+          mode = 'reattach'
+          job.logOffset = saved.logOffset
+          job.restartCount = saved.restartCount
+          const localEsr = this.localPath(job, TRAINING_METRICS_FILENAME)
+          mkdirSync(request.workspaceDir, { recursive: true })
+          if (existsSync(localEsr) && statSync(localEsr).size === saved.esrOffset) {
+            job.esrOffset = saved.esrOffset
+          } else {
+            writeFileSync(localEsr, '', 'utf8')
+          }
+          job.cellStarted = true
+        } else if (session) {
+          // Another job's training from before a restart still occupies the kernel.
+          await this.stopKernelWork(session, null)
+          this.persisted.job = null
+          this.save()
+        }
+      }
+
+      for (;;) {
+        const session = await this.ensureSession(job, mode !== 'reattach')
+        try {
+          if (mode === 'reattach') {
+            handlers.onLog('Reconnected to the training that kept running on Colab.')
+            const info = this.runtimeInfo(session)
+            if (info) {
+              handlers.onStarted({ runtime: info, resumed: true })
+            }
+          } else {
+            await this.prepareAndStart(job, session, mode === 'restart')
+          }
+          exitCode = await this.followTraining(job, session)
+          if (exitCode !== 0 && job.usedResume && !job.noResume) {
+            // Continuing from the checkpoint did not work on this NAM version: start over once.
+            job.noResume = true
+            if (!this.noteRestart(job, 'runtime-reclaimed', this.auth.getTier(), 'Continuing from the saved checkpoint did not work.')) {
+              return this.result(job, 'failed', exitCode, 'Colab ended the GPU session too many times during this training.', runtimeLostForGoodGuidance(job.restartCount - 1))
+            }
+            mode = 'restart'
+            continue
+          }
+          await this.downloadResults(job, session)
+          break
+        } catch (error) {
+          if (!(error instanceof RuntimeLostError)) {
+            throw error
+          }
+          const tier = this.auth.getTier()
+          this.setLink({ httpDown: false, offline: false, wsDown: false })
+          if (error.reason === 'kernel-lost') {
+            await this.stopKernelWork(session, null)
+          } else {
+            this.dropSession(session)
+          }
+          const detail = error.reason === 'session-limit'
+            ? 'Colab ended the GPU session at its time limit.'
+            : error.reason === 'kernel-lost'
+              ? 'The training process on the Colab GPU stopped responding.'
+              : 'Colab took the GPU back before training finished.'
+          if (!this.noteRestart(job, error.reason, tier, detail)) {
+            return this.result(job, 'failed', null, 'Colab ended the GPU session too many times during this training.', runtimeLostForGoodGuidance(job.restartCount - 1))
+          }
+          mode = 'restart'
+        }
+      }
+      return this.result(job, 'completed', exitCode, exitCode === 0
+        ? 'Training finished on Colab and the results were downloaded.'
+        : `The trainer on Colab exited with code ${String(exitCode)}.`, null)
+    } catch (error) {
+      if (job.signal.aborted || isCanceled(error)) {
+        await this.cleanupCanceled(job).catch((cleanupError: unknown) => {
+          this.log.warn('Cleanup after canceling the Colab job failed:', describeError(cleanupError))
+        })
+        return this.result(job, 'canceled', exitCode, job.detach
+          ? 'NAM-BOT closed while this job was training; the training keeps running on Colab.'
+          : 'Training on Colab was canceled.', null)
+      }
+      if (error instanceof GaveUpWaitingError) {
+        const fallback = this.settings.fallbackToLocal
+        const guidance = gaveUpWaitingGuidance(error.kind, error.waitedMs / 60_000, fallback)
+        handlers.onLog(fallback
+          ? 'Colab did not provide a GPU within the wait limit; this job trains on this computer instead.'
+          : 'Colab did not provide a GPU within the wait limit.')
+        return this.result(job, fallback ? 'fallback-to-local' : 'failed', null, fallback
+          ? 'Colab did not provide a GPU within the wait limit; the job trains on this computer instead.'
+          : 'Colab did not provide a GPU within the wait limit.', guidance)
+      }
+      if (error instanceof AccountBlockedError) {
+        const fallback = this.settings.fallbackToLocal
+        handlers.onLog(fallback
+          ? 'Google has blocked this account from Colab GPUs. NAM-BOT does not try again by itself; this job trains on this computer instead.'
+          : 'Google has blocked this account from Colab GPUs. NAM-BOT does not try again by itself.')
+        return this.result(job, fallback ? 'fallback-to-local' : 'failed', null,
+          'Google has blocked this account from Colab GPUs; NAM-BOT does not try again by itself.', accountBlockedGuidance(fallback))
+      }
+      if (classifyColabError(error) === 'auth') {
+        return this.result(job, 'failed', exitCode, 'Google sign-in is needed again before training on Colab.', reauthRequiredGuidance())
+      }
+      this.log.error('Colab training job failed:', describeError(error))
+      return this.result(job, 'failed', exitCode, describeError(error), error instanceof JobFailure ? error.guidance : null)
+    }
+  }
+}

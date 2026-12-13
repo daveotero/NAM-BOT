@@ -1,7 +1,6 @@
 // Python cells NAM-BOT runs in the Colab kernel. Values are embedded as JSON literals,
 // which are valid Python string/list literals for the ASCII-safe values used here.
 
-export const REMOTE_PROBE_PREFIX = 'NAM_BOT_COLAB_PROBE='
 export const REMOTE_INSTALL_PREFIX = 'NAM_BOT_COLAB_INSTALL='
 export const DEFAULT_NAM_PACKAGE_SPEC = 'neural-amp-modeler'
 
@@ -38,25 +37,6 @@ def _nam_bot_stream(argv, cwd=None, log_path=None, env=None):
         if log_file:
             log_file.close()
 `
-
-export function buildProbeCell(): string {
-  return `
-import json, platform, subprocess, sys
-payload = {"python": sys.version.split()[0], "platform": platform.platform()}
-try:
-    import torch
-    payload["torch"] = torch.__version__
-    payload["cuda"] = bool(torch.cuda.is_available())
-    payload["device"] = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
-except Exception as error:
-    payload["torchError"] = str(error)
-try:
-    payload["nvidiaSmi"] = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"], capture_output=True, text=True, timeout=20).stdout.strip()
-except Exception as error:
-    payload["nvidiaSmi"] = "unavailable: " + str(error)
-print(${py(REMOTE_PROBE_PREFIX)} + json.dumps(payload), flush=True)
-`
-}
 
 // Installs NAM, then refuses known-compromised Lightning releases before anything imports them.
 export function buildInstallCell(packageSpec: string = DEFAULT_NAM_PACKAGE_SPEC): string {
@@ -111,75 +91,4 @@ finally:
         _nam_bot_exit.write(str(_nam_bot_code if _nam_bot_code is not None else -1))
 print("\\nNAM-BOT: remote trainer exited with code " + str(_nam_bot_code), flush=True)
 `
-}
-
-// Plain nam-full with none of NAM-BOT's callbacks, for measuring their overhead.
-export function buildStockLauncherScript(): string {
-  return `
-import sys
-from importlib.metadata import distribution
-
-if __name__ == "__main__":
-    entry = next(entry for entry in distribution("neural-amp-modeler").entry_points
-                 if entry.group == "console_scripts" and entry.name == "nam-full")
-    sys.argv[0] = "nam-full"
-    sys.exit(entry.load()())
-`
-}
-
-// Side process for benchmarks: samples nvidia-smi every few seconds and timestamps each new
-// ESR-history line (one per validated epoch). Stops when the trainer writes its exit code.
-export function buildMonitorScript(): string {
-  return `
-import json, os, subprocess, sys, time
-esr_path, gpu_path, epochs_path, stop_path, interval = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5])
-query = "utilization.gpu,utilization.memory,memory.used,memory.total,power.draw,name"
-seen = 0
-last_sample = 0.0
-with open(gpu_path, "a") as gpu, open(epochs_path, "a") as epochs:
-    epochs.write(json.dumps({"line": 0, "t": time.time()}) + "\\n")
-    epochs.flush()
-    while not os.path.exists(stop_path):
-        now = time.time()
-        if now - last_sample >= interval:
-            last_sample = now
-            try:
-                out = subprocess.run(["nvidia-smi", "--query-gpu=" + query, "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout.strip()
-                gpu.write("%.2f,%s\\n" % (now, out))
-                gpu.flush()
-            except Exception as error:
-                gpu.write("%.2f,error,%s\\n" % (now, error))
-        try:
-            with open(esr_path) as source:
-                count = sum(1 for line in source if line.strip())
-        except FileNotFoundError:
-            count = 0
-        while seen < count:
-            seen += 1
-            epochs.write(json.dumps({"line": seen, "t": now}) + "\\n")
-            epochs.flush()
-        time.sleep(0.25)
-`
-}
-
-export function buildStartMonitorCell(args: { monitorPath: string; esrPath: string; gpuPath: string; epochsPath: string; stopPath: string; intervalSeconds: number }): string {
-  return `
-import subprocess, sys
-subprocess.Popen([sys.executable, ${py(args.monitorPath)}, ${py(args.esrPath)}, ${py(args.gpuPath)}, ${py(args.epochsPath)}, ${py(args.stopPath)}, ${py(String(args.intervalSeconds))}],
-                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-print("monitor started", flush=True)
-`
-}
-
-export function parsePrefixedJson(output: string, prefix: string): Record<string, unknown> | null {
-  const line = output.split(/\r?\n/).find((entry) => entry.trim().startsWith(prefix))
-  if (!line) {
-    return null
-  }
-  try {
-    const value: unknown = JSON.parse(line.trim().slice(prefix.length))
-    return typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : null
-  } catch {
-    return null
-  }
 }

@@ -6,11 +6,10 @@ import {
   buildAuthorizationUrl,
   createPkcePair,
   interpretLoopbackCallback,
-  parseDesktopClientJson,
-  parseStoredTokens
+  parseDesktopClientJson
 } from './oauth'
-import { buildInstallCell, buildTrainingArgv, buildTrainingCell, parsePrefixedJson, TrainingCellArgs } from './remote-scripts'
-import { buildRemoteLearningConfig, parseEsrHistoryTail } from './remote-trainer'
+import { buildInstallCell, buildTrainingArgv, buildTrainingCell, TrainingCellArgs } from './remote-scripts'
+import { parseEsrTail, withGpuTrainer } from './session-engine'
 
 function spec(accelerator: string, shape: ColabRuntimeSpec['key']['shape'], eligible = true, variant: ColabRuntimeSpec['key']['variant'] = 'VARIANT_GPU'): ColabRuntimeSpec {
   return { key: { variant, accelerator, shape }, eligible }
@@ -46,11 +45,6 @@ describe('Colab OAuth helpers', () => {
     expect(interpretLoopbackCallback('/?code=abc&state=other', 's1')).toEqual({ kind: 'error', error: 'state_mismatch' })
     expect(interpretLoopbackCallback('/?error=access_denied', 's1')).toEqual({ kind: 'error', error: 'access_denied' })
     expect(interpretLoopbackCallback('/favicon.ico', 's1')).toEqual({ kind: 'ignored' })
-  })
-
-  it('rejects malformed stored tokens', () => {
-    expect(() => parseStoredTokens('{"refreshToken":"r"}')).toThrow()
-    expect(parseStoredTokens(JSON.stringify({ refreshToken: 'r', accessToken: 'a', accessTokenExpiresAt: 1 })).refreshToken).toBe('r')
   })
 })
 
@@ -153,22 +147,17 @@ describe('Remote scripts', () => {
   it('blocks compromised Lightning releases after install', () => {
     expect(buildInstallCell()).toContain('"2.6.2", "2.6.3"')
   })
-
-  it('parses prefixed JSON lines', () => {
-    expect(parsePrefixedJson('noise\nP={"a":1}\n', 'P=')).toEqual({ a: 1 })
-    expect(parsePrefixedJson('P=[1]', 'P=')).toBeNull()
-  })
 })
 
-describe('Remote trainer helpers', () => {
+describe('Session engine helpers', () => {
   it('reads the latest epoch from ESR history, ignoring a partial last line', () => {
     const text = '{"epoch":1,"step":10,"models":[{"esr":0.5}]}\n{"epoch":2,"step":20,"models":[{"esr":0.25}]}\n{"epoch":3,'
-    expect(parseEsrHistoryTail(text)).toEqual({ epoch: 2, esr: 0.25 })
-    expect(parseEsrHistoryTail('')).toBeNull()
+    expect(parseEsrTail(text)).toEqual({ epoch: 2, esr: 0.25 })
+    expect(parseEsrTail('')).toBeNull()
   })
 
   it('requests the GPU unless the preset chose an accelerator', () => {
-    expect(buildRemoteLearningConfig({ trainer: { accelerator: 'auto', max_epochs: 5 } }).trainer).toEqual({ accelerator: 'gpu', max_epochs: 5, devices: 1 })
-    expect(buildRemoteLearningConfig({ trainer: { accelerator: 'cpu', devices: 2 } }).trainer).toEqual({ accelerator: 'cpu', devices: 2 })
+    expect(withGpuTrainer({ trainer: { accelerator: 'auto', max_epochs: 5 } }).trainer).toEqual({ accelerator: 'gpu', max_epochs: 5, devices: 1 })
+    expect(withGpuTrainer({ trainer: { accelerator: 'cpu', devices: 2 } }).trainer).toEqual({ accelerator: 'cpu', devices: 2 })
   })
 })
