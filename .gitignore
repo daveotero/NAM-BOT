@@ -12,6 +12,7 @@ output/
 .vscode/
 .idea/
 .codex/
+.playwright-mcp/
 AGENTS.local.md
 .agents.local/
 

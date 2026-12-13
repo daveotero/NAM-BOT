@@ -73,6 +73,10 @@ jobs:
 
       - name: Build production app
         run: npm run build
+        env:
+          # Google sign-in for Colab training. A build without these secrets still works; Colab is then unavailable in it.
+          MAIN_VITE_COLAB_OAUTH_CLIENT_ID: ${{ secrets.MAIN_VITE_COLAB_OAUTH_CLIENT_ID }}
+          MAIN_VITE_COLAB_OAUTH_CLIENT_SECRET: ${{ secrets.MAIN_VITE_COLAB_OAUTH_CLIENT_SECRET }}
 
       - name: Package Windows app
         run: npx electron-builder --win --config electron-builder.yml --publish never
@@ -115,6 +119,10 @@ jobs:
 
       - name: Build production app
         run: npm run build
+        env:
+          # Google sign-in for Colab training. A build without these secrets still works; Colab is then unavailable in it.
+          MAIN_VITE_COLAB_OAUTH_CLIENT_ID: ${{ secrets.MAIN_VITE_COLAB_OAUTH_CLIENT_ID }}
+          MAIN_VITE_COLAB_OAUTH_CLIENT_SECRET: ${{ secrets.MAIN_VITE_COLAB_OAUTH_CLIENT_SECRET }}
 
       - name: Package macOS app
         run: npx electron-builder --mac --config electron-builder.yml --publish never
