@@ -1,6 +1,6 @@
 # Settings
 
-Settings controls the Conda environment NAM-BOT uses, default folders and author details, and a few application preferences. Use the **Backend**, **Folders**, **Author**, and **Application** tabs to jump between sections.
+Settings controls the Conda environment NAM-BOT uses, default folders and author details, and a few application preferences. Use the **Backend**, **Folders**, **Author**, and **Application** tabs to jump between sections. Development builds also have a [Google Colab](#google-colab-in-development) section.
 
 Changes save automatically after a short pause. The toolbar shows **Unsaved changes**, **Saving...**, or **Saved**. There is no Save Settings button. If saving fails, the toolbar displays the error; resolve it before relying on the new values.
 
@@ -58,3 +58,19 @@ On macOS, the checkbox is unchecked and disabled, with an explanation beside it.
 The notification preference takes effect for future alerts as soon as it saves, including alerts from a job already running. Re-enabling it does not replay alerts you missed. Your operating system's notification settings also apply.
 
 Jobs history and the queue are saved automatically. For what happens to waiting or active jobs after an app restart, see the [Jobs guide](jobs-system.md).
+
+## Google Colab (in development)
+
+*Not in a released version yet.* The **Google Colab** section signs you in to Google and sets how NAM-BOT manages a Colab GPU. Everything below the account appears once you are signed in. A line under the account says what your plan gives, and paid plans also see the measured compute-unit rate under **GPU** when it is known.
+
+| Setting | Default |
+| --- | --- |
+| Google account: **Sign in with Google** or **Sign Out** | Signed out |
+| **Enable training on Google Colab** | Off; signing in turns it on |
+| **GPU** | Automatic |
+| **Keep GPU ready (min)**, 0 to 120, paid plans only | 10; disabled on free or unknown plans, which release the GPU when the queue is empty |
+| **Wait for a GPU (min)**, 0 waits as long as it takes | 0 |
+| **Train on this computer instead** when the wait runs out or the account is blocked | Off; needs a maximum wait |
+| **Release the GPU when NAM-BOT closes** | On; off lets a job that is training carry on after closing. A GPU with nothing training on it is always given back |
+
+See [Train on Google Colab](colab-training.md#settings) for what each one does and what it can cost you.

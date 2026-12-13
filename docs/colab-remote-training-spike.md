@@ -1,6 +1,6 @@
 # Colab remote training (spike)
 
-Status: feasibility spike, December 2026. Code lives in `src/main/colab/` and is not wired into the UI, settings or the job queue yet.
+Status: the spike has been built into the app; see [Train on Google Colab](colab-training.md) for how the feature works now. The measurements below are from the December 2026 spike.
 
 ## What it does
 
@@ -12,7 +12,7 @@ NAM-BOT signs in to the user's own Google account, rents a Colab GPU runtime thr
 | Runtime | `colab-api.ts` | `v1beta` `runtimespecs.list` → cheapest eligible GPU (T4 standard first) → `runtimes.create` with our own `runtimeId` and a UUID `requestId` → poll `v1` `operations.get` → `runtimes.delete?allowMissing=true` |
 | Files | `jupyter-transport.ts` | Jupyter contents API through `connectionInfo.url` with header `X-Colab-Runtime-Proxy-Token`; uploads in 16 MB base64 chunks (`chunk: 1, 2, … -1`), downloads from `/files/<path>` with `Range` support |
 | Execution | `jupyter-transport.ts`, `websocket-client.ts` | `POST /api/kernels` (no kernelspec name), then `/api/kernels/<id>/channels` websocket with legacy JSON frames |
-| Training | `remote-trainer.ts`, `remote-scripts.ts` | `resolveJobConfigs` with remote paths, `buildTrainingMetricsScript()` uploaded as `train-with-metrics.py`, run in one busy kernel cell that tees output to `train.log` and writes `exit-code.txt` |
+| Training | `session-engine.ts`, `remote-cells.ts`, `remote-scripts.ts` (the spike's `remote-trainer.ts` was replaced by the session engine) | `resolveJobConfigs` with remote paths, `buildTrainingMetricsScript()` uploaded as `train-with-metrics.py`, run in one busy kernel cell that tees output to `train.log` and writes `exit-code.txt` |
 
 ## Measured (2026-12-09, default A2 preset, 200 epochs, 27 MB capture pair)
 
@@ -65,14 +65,8 @@ The published 0.65 s/epoch (DrChrisLevy/neural-amp-modeler PR #1) is a single A2
 - Keep the kernel busy for the whole run. Colab reclaims runtimes whose kernel stays idle; the training runs inside one cell, not as a detached process.
 - Testing-mode OAuth refresh tokens expire after 7 days; the app must be published before release.
 
-## Running the spike
+## The spike tool was removed
 
-```bash
-npm run colab:spike:build
-node out/colab-spike/spike-cli.mjs auth  --account main --url-file <path>
-node out/colab-spike/spike-cli.mjs info  --account main
-node out/colab-spike/spike-cli.mjs train --account main [--epochs N] [--finish-after N] [--wait-for-quota MINUTES]
-node out/colab-spike/spike-cli.mjs cleanup --account main
-```
+The measurements above were taken with a command-line tool (`spike-cli.ts`, built by `npm run colab:spike:build`) that signed in, trained and benchmarked from a terminal. It was removed on 2026-12-12, after the feature was built into the app, together with what only it used: the benchmark helpers, the spike's one-job trainer and its plain-text token file store. The app stores its sign-in encrypted and has no such tool.
 
-`auth` writes the Google sign-in URL to `--url-file` and waits for the loopback callback. Tokens are stored in `%APPDATA%\nam-bot-colab-spike\<account>.json`, outside the repository. The OAuth client JSON is read from Dave's credentials folder at runtime.
+To check the engine against real Colab now, use the live check in `src/main/colab/testing/live-check.ts`. Its header says how to build and run it. It takes the OAuth client file and a saved sign-in from environment variables, never opens a browser sign-in, and uses a real account's Colab allowance on every run. What it confirmed is listed in [Train on Google Colab](colab-training.md#verified-against-real-colab).

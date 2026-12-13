@@ -79,6 +79,18 @@ The implementation references make this a maintenance checklist, not a claim tha
 | Version, credits, stable update checks, downloads, and platform menu placement | [About](about.md) | [About](../src/renderer/features/about/About.tsx), [Application menu](../src/main/shell/appMenu.ts) |
 | Source setup, validation, CI, Windows/Mac packaging, and release channels | [Contributing](../CONTRIBUTING.md), [macOS](macos-support.md), [Release workflow](release-workflow.md) | [Scripts](../package.json), [Workflows](../.github/workflows) |
 
+## Google Colab training (in development, not part of 0.7.0)
+
+| Feature | Documentation | Implementation |
+| --- | --- | --- |
+| Google sign-in, encrypted tokens, build-time OAuth client | [Colab training](colab-training.md#sign-in) | [Sign-in](../src/main/colab/oauth.ts), [Token store](../src/main/persistence/colab-token-store.ts), [OAuth client](../src/main/persistence/colab-oauth-client.ts) |
+| Colab settings | [Colab training](colab-training.md#settings), [Settings](settings.md#google-colab-in-development) | [Settings section](../src/renderer/features/colab/ColabSettingsSection.tsx), [Contract](../src/main/types/colab.ts) |
+| Choosing where a job trains | [Colab training](colab-training.md#train-a-job-on-colab), [Jobs](jobs-system.md) | [Train on field](../src/renderer/features/colab/TrainingTargetField.tsx), [Queue helpers](../src/main/jobs/colab-jobs.ts) |
+| Waiting, status, guidance, keep-ready and release | [Colab training](colab-training.md#what-nam-bot-does-while-you-wait), [Dashboard](dashboard.md#google-colab-session-in-development) | [Colab service](../src/main/colab), [Session panel](../src/renderer/features/colab/ColabSessionPanel.tsx), [Job status](../src/renderer/features/colab/ColabJobStatus.tsx) |
+| Retry pacing, restarts from checkpoints, reconnect after restart, session limits and refusal reasons | [Colab training](colab-training.md#reconnects-and-restarts) | [Session engine](../src/main/colab/session-engine.ts), [Pacing policy](../src/main/colab/session-policy.ts), [Guidance](../src/main/colab/guidance.ts) |
+| Free-account notice, Diagnostics reporting and in-app Setup Guide path | [Colab training](colab-training.md#train-a-job-on-colab), [Diagnostics](diagnostics.md), [Setup](setup-guide.md#train-on-google-colab-instead-in-development) | [Notice](../src/renderer/features/colab/free-tier-notice.ts), [Diagnostic rows](../src/renderer/features/colab/colab-diagnostics.ts), [Guide section](../src/renderer/features/colab/ColabGuideSection.tsx) |
+| Google's limits, terms and sign-in requirements | [Limits and policy](colab-limits-and-policy.md) | Re-read the sources before each release |
+
 ## Release themes covered
 
 The 0.7.0 themes all have both implementation references above and user-facing instructions: the desktop redesign, expanded packed presets, auto convergence, snapshot and save-and-stop exports, live chart inspection, and report sharing. The guides also retain first-use setup, ordinary queue management, metadata, preset exchange, diagnostics, and application preferences.

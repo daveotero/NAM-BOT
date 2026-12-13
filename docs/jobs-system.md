@@ -27,7 +27,9 @@ The strip below the Jobs toolbar counts each section. Select a section to scroll
 | Training | Read progress, expand details or logs, save a snapshot, or stop the active run. |
 | Finished | Open successful results, inspect logs and metrics, save a report, create a draft, use a run as a template, or clear its history entry. |
 
-Jobs run one at a time. The **lowest visible queued job runs next**. Drafts follow the same order: **Queue All** submits them from bottom to top. Drag drafts or waiting queue entries to change their order. Preparing or active runs cannot be reordered.
+Jobs that train on this computer run one at a time. The **lowest visible queued job runs next**. Drafts follow the same order: **Queue All** submits them from bottom to top. Drag drafts or waiting queue entries to change their order. Preparing or active runs cannot be reordered.
+
+Jobs set to train on Google Colab go through the same queue but have their own turn order: one Colab job and one local job can train at the same time. See [Train on Google Colab](#train-on-google-colab).
 
 **Queue All** skips drafts missing a name, audio paths, or output folder and reports how many it skipped. It checks the selected drafts' training requirements before adding them, so an incompatible A2 preset does not leave half a batch queued. **Unqueue All** returns waiting jobs to editable drafts.
 
@@ -40,6 +42,56 @@ Queueing saves a complete copy of the job and its preset, including expert JSON,
 An editable draft still references a library preset. **Unqueue**, **Create Draft**, and runtime templates restore the saved job choices and preset ID; they do not restore the old preset into the library. If that preset has changed, the next queue operation uses its current recipe. If it is missing, choose a replacement explicitly. Duplicate a preset before experimenting when you want both recipes available.
 
 Backend settings are captured when preparation starts. Changes to [Settings](settings.md) during preparation or training apply to later runs.
+
+## Train on Google Colab
+
+Under **Train on**, a job chooses **This computer** or **Google Colab**. A Colab job uses a GPU from your own Google account. NAM-BOT asks Colab for the GPU, uploads the two audio files, runs the same trainer, shows the same progress, and brings the model back. You do not open Colab or a notebook. Sign in once in Settings before queueing a Colab job; a job cannot be queued for Colab while you are signed out or Colab training is turned off.
+
+A Colab job is an ordinary job. It appears in the same Drafts, Queue, Training, and Finished sections with the same logs, ESR chart, convergence monitoring, reports, **Save Snapshot**, and **Stop** choices. Jobs and runs saved before this option existed train on this computer.
+
+### How Colab jobs take turns
+
+| Situation | What happens |
+| --- | --- |
+| Several Colab jobs are queued | They train back to back, in queue order, on the same Colab GPU. |
+| Colab and local jobs are queued together | One Colab job and one local job train at the same time. Each kind keeps its own order. |
+| Colab has no GPU to give | The job stays in **Queue** and shows that it is waiting, with the time of the next try when Colab gives one. NAM-BOT keeps trying. Local jobs behind it train in the meantime; Colab jobs behind it wait their turn. |
+| A waiting job is no longer wanted on Colab | **Unqueue** returns it to Drafts and NAM-BOT stops asking Colab for it. Change **Train on** and queue it again to train locally. |
+
+A waiting Colab job is not a failed job. Leave NAM-BOT open and the computer awake: the queue prevents sleep while it waits, as it does while training.
+
+### When Colab cannot train a job
+
+Settings has a wait limit for a Colab GPU and an option to train on this computer when that limit passes.
+
+- With the option on and a working local NAM environment, the job goes back to the queue as a local job and trains in its turn. Its card and history say that it trained on this computer and why. **Create Draft** on that run still gives you a Colab job.
+- With the option on but no usable local NAM environment, or with the option off, the job fails with Colab's reason.
+- If Colab training is turned off while a Colab job is queued, the same two rules apply when the job's turn comes.
+
+Other Colab problems that NAM-BOT cannot fix by waiting, such as a Google sign-in that has expired, fail the job with the reason and the suggested fix. The next Colab job still gets its turn.
+
+### Latency and requirements
+
+**Auto-align** for a Colab job runs NAM's analyzer on the Colab GPU's machine, so a Colab job needs no NAM installation on this computer. Colab installs a current NAM, so the local A2 version check and its **Diagnostics needed** wait apply only to local jobs.
+
+### Where Colab results go
+
+A Colab run saves into the job's normal output folder, inside its own subfolder named for when the job was handed to Colab and ending in `-colab`. The trainer's run folder sits inside it, named by Colab's clock (UTC):
+
+```text
+Output folder/
+  2026-12-10-21-03-11-colab/
+    2026-12-11-02-03-40/
+      Capture.nam
+      Capture.training.html   <- companion report, if enabled
+      ... checkpoints and training logs ...
+```
+
+**Open Folder**, **Extra copy** beside the WAV, filename options, metadata, and reports work as they do for a local run. A job that Colab had to start again on a new GPU can leave an earlier trainer folder next to the final one.
+
+### Stopping a Colab job
+
+**Stop** offers the same choices. **Discard & stop** ends the run on Colab; if Colab does not confirm within 30 seconds, NAM-BOT ends the run anyway and moves on. Nothing runs on this computer for a Colab job, so **Force Stop** ends it at once and never pauses the queue. Releasing the Colab GPU from Settings while a job trains stops that job and marks it canceled with the reason.
 
 ## Audio and latency
 
@@ -249,7 +301,22 @@ A2 jobs require NAM `0.13.0` or later. A confirmed older version blocks enqueue 
 
 After restarting NAM-BOT, waiting jobs remain paused until you select **Resume Queue**. A run that was active at the interruption is marked failed because its training process is no longer attached. Review its logs and any remaining process before starting another attempt.
 
-If Force Stop cannot confirm termination, the run becomes failed and the queue stays paused. Check Task Manager or Activity Monitor and confirm the previous trainer has stopped before resuming. Adding jobs or running Diagnostics does not bypass this pause.
+A Colab job is treated differently, because its trainer runs on Colab and can outlive the app:
+
+| What was happening when NAM-BOT closed | After the next start |
+| --- | --- |
+| The job was waiting for a Colab GPU | It is a waiting job again and starts over with **Resume Queue**. |
+| The job was training, and NAM-BOT crashed or Settings lets a training job carry on after quit, and the run is still alive on Colab | NAM-BOT reconnects to it by itself as soon as it has started and your Google sign-in is restored. You do not select Resume Queue. The run continues its log, chart, and elapsed time. |
+| The same, but Google cannot be reached when NAM-BOT starts | The job stays in Queue marked for reconnecting. NAM-BOT keeps looking for its GPU and reconnects by itself once it finds the run. |
+| The same, but Colab has taken the GPU back in the meantime | The job stays in Queue marked for reconnecting, and nothing starts by itself. **Resume Queue** trains it again from the start, and the job says so. |
+| The job was training, and Settings releases the GPU on quit | The run is marked canceled: quitting stopped it. Use **Create Draft** to train it again. |
+| The GPU was assigned but training had not started yet (installing, uploading), and you quit | The run is marked canceled and the GPU was given back, whatever the quit setting: nothing was training yet. |
+| A stop had been requested | The run is marked canceled. |
+| The finished model was being finalized | The run is marked failed. Training had finished, so check the output folder for the model. |
+
+No Colab job is left showing as training after a restart unless NAM-BOT has reconnected to it. Reconnecting does not lift the restart pause for other waiting jobs: they still need **Resume Queue**. When the reconnected run was the only waiting job, the pause ends with it. Colab takes back a GPU that nobody is connected to after a short while, sooner on free accounts, so reopen NAM-BOT soon after a crash. Returning such a job to drafts or removing it from the queue stops its training on Colab at once. If the Google sign-in has expired, the run reconnects once you sign in again.
+
+If Force Stop cannot confirm termination, the run becomes failed and the queue stays paused. A paused queue also holds back Colab jobs that have not started. Check Task Manager or Activity Monitor and confirm the previous trainer has stopped before resuming. Adding jobs or running Diagnostics does not bypass this pause.
 
 Use **Create Draft** on a finished, failed, or stopped run to review its settings and train again. This creates a new attempt; it does not resume a checkpoint. The preset-library caveat under [what queueing freezes](#what-queueing-freezes) applies.
 
@@ -258,6 +325,7 @@ Use **Create Draft** on a finished, failed, or stopped run to review its setting
 | Unsaved editor | Lost when the app closes unless saved as a draft. |
 | Saved drafts | Stored for the next session and kept editable. |
 | Waiting jobs | Stored with frozen recipes; require Resume Queue after restart. |
+| A Colab job in training | Canceled on quit when Settings releases the GPU on quit; otherwise NAM-BOT reconnects to it at the next start while Colab still has the run, and keeps it for Resume Queue when it does not. |
 | Finished history | Stored with available metrics, logs, and artifact links until cleared. |
 | Exported models, reports, checkpoints, and logs | Kept on disk when you Clear a history entry or Clear Finished. |
 | Lifetime training statistics | Kept when history is cleared; see [Dashboard](dashboard.md). |
@@ -300,11 +368,14 @@ The maintained TypeScript types are the complete schema reference. Use them inst
 | Data/model/learning config generation and expert precedence | [Config builder](../src/main/config/configBuilder.ts) |
 | Draft persistence and recoverable queue transfers | [Jobs IPC](../src/main/ipc/jobs.ts) |
 | Runtime states, process cancellation, output discovery, and finalization | [Queue manager](../src/main/jobs/queueManager.ts), [run directory resolver](../src/main/jobs/runDirectoryResolver.ts) |
+| Training target, Colab job state on a run, and Colab run folders | `trainingTarget` and `JobColabState` in [Shared training types](../src/shared/training.ts), [Colab job helpers](../src/main/jobs/colab-jobs.ts), [Colab service contract](../src/main/types/colab.ts) |
 | Validation history and live export wrapper | [Training metrics script](../src/main/backend/training-metrics-script.ts), [history reader](../src/main/jobs/esr-history.ts), [training controls](../src/main/jobs/training-control.ts) |
 | Exact convergence implementation and replay checks | [Shared rules](../src/shared/convergence.ts), [detector](../src/main/backend/convergence-script.ts), [detector tests](../src/main/backend/convergence-script.test.ts) |
 | Exported metadata, snapshot evidence, and report contents | [Model metadata](../src/main/jobs/namModelMetadata.ts), [report data](../src/main/reports/report-data.ts), [report evidence](../src/main/reports/report-evidence.ts) |
 
 Drafts live in `drafts.json`; queue and history records live in `queue.json` under the application's data directory. Generated `data.json`, `model.json`, `learning.json`, `stopping-policy.json`, and `esr-history.jsonl` belong to a run's workspace. The wrapper adds its Lightning callback around the installed `nam-full` entry point, records validation history, and handles `training-controls/` requests at safe boundaries. Snapshot export loads a separate CPU model, preserves normalization hooks, and keeps the live model, optimizer, and training random state intact.
+
+A job's `trainingTarget` is `local` or `colab`; a job without the field is local. A run records where it actually trained in its own `trainingTarget`, which reads `local` after a Colab fallback while the frozen job keeps `colab`, and `colab.fallback` holds the time and reason. A queued run that Colab is finding a GPU for keeps the status `queued` with `colab.waitingForGpu` set and the error category `colab_waiting_for_gpu`; it becomes `preparing` when Colab hands over a runtime, and its elapsed time starts then. A run waiting to reconnect after a restart is `queued` with `colab.resumePending` and `colab_resume_pending`. At startup the queue asks the Colab service which of those runs can still be re-attached and hands exactly those back to it with their original job ID, workspace, and output folder, even while the queue is paused. Colab-specific failure categories are `colab_failed`, `colab_unavailable`, `colab_gpu_unavailable`, and `colab_runtime_released`. The Colab service mirrors the trainer's `esr-history.jsonl`, `training-controls/` files, and output tree into the run's workspace and `-colab` folder, so the queue reads them exactly as it reads a local run's files.
 
 Older pending records without a frozen preset capture the available library recipe during recovery. If the recipe is missing, the run becomes a visible missing-preset failure. Old finished records may still have no recipe snapshot. Snapshot paths are tracked separately from final models, so an intermediate export cannot make an incomplete run appear successful.
 

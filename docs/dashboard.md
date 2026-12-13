@@ -32,6 +32,10 @@ For **Auto convergence**, the progress percentage measures how much of the maxim
 
 If a run stops responding, the card can offer **Force Stop**. Stop controls disappear during finalization while NAM-BOT finishes processing the model. Action errors appear on the card; an error from a stop choice appears above the active runs.
 
+## Google Colab session (in development)
+
+*Not in a released version yet.* A Colab run appears under **Active Training** with its Colab status on the card, and can run at the same time as a local run. A separate **Google Colab** panel appears for what no job card shows: an idle GPU (with a countdown and **Release Now**; about 30 seconds on free plans), a training left running from before a restart, a problem with no job attached, or an expired sign-in (**Sign In Again**). The panel is hidden when there is nothing to report. See [what NAM-BOT does while you wait](colab-training.md#what-nam-bot-does-while-you-wait).
+
 ## Lifetime training record
 
 **Training record** keeps these totals even after finished jobs are cleared:

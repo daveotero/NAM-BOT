@@ -34,6 +34,18 @@ CPU training is a valid choice. If NAM-BOT sees an NVIDIA GPU on the computer bu
 
 The NAM Version tile checks the Python package used for training. It reports **Not detected** when the selected environment has no NAM installation NAM-BOT can read. Updates to the NAM-BOT desktop app are handled separately through [About and Check for Updates](about.md). A2 presets require `neural-amp-modeler` 0.13.0 or newer.
 
+## Google Colab problems (in development)
+
+*Not in a released version yet.* Backend, Accelerator, Training Launch, and NAM Version describe your **local** environment. A failing local check is not meant to stop a [Colab job](colab-training.md), unless you rely on the local fallback.
+
+Colab is reported separately:
+
+- A **Google Colab** tile in Overview shows the sign-in and plan: **Not Set Up** (Colab is optional), **Turned Off**, **Sign In Again**, or your plan followed by **Ready**.
+- A **Google Colab** group in the Check matrix lists sign-in, plan, whether Colab training is on, and any current session.
+- When this computer has no usable GPU, a panel suggests Colab with **Set Up Google Colab**.
+
+These show what NAM-BOT knows about your account; they do not request a GPU or confirm that Google will provide one. For a job that is waiting or failed, read its status and guidance card, then the [troubleshooting tables](colab-training.md#troubleshooting).
+
 ## Follow the Actions section
 
 **Actions** puts the primary repair first, with an explanation, **How To Fix** steps, commands where needed, and a result to verify. **Open Settings** takes you to the configuration when the fix involves the environment or a folder.
