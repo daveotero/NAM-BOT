@@ -2030,3 +2030,30 @@ input[type="number"] {
 .job-list > :last-child > .draft-card,
 .job-list > .job-card:last-child,
 .preset-library-list > .job-card:last-child { border-bottom: 0; }
+
+/* Google Colab: shared by job cards, the session panel and Settings. */
+.colab-job-status { display: grid; gap: var(--space-1); margin-top: var(--space-2); min-width: 0; }
+.colab-session-panel { display: grid; gap: var(--space-2); padding: var(--space-4); border: 1px solid var(--border-panel); background: var(--surface-panel); min-width: 0; }
+.colab-session-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+.colab-status-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); color: var(--text-ash); font-size: var(--text-body); min-width: 0; }
+.colab-phase { font-family: var(--font-arcade); font-size: var(--text-badge); text-transform: uppercase; }
+.colab-tone-ready { color: var(--neon-green); }
+.colab-tone-active { color: var(--neon-gold); }
+.colab-tone-info { color: var(--neon-cyan); }
+.colab-tone-error { color: var(--neon-magenta); }
+.colab-tone-muted { color: var(--text-steel); }
+.colab-countdown { color: var(--neon-cyan); font-variant-numeric: tabular-nums; }
+.colab-status-message { margin: 0; color: var(--text-steel); font-size: var(--text-body); line-height: var(--leading-body); overflow-wrap: anywhere; }
+.colab-guidance { display: grid; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--neon-cyan); border-left-width: 2px; min-width: 0; }
+.colab-guidance-warning { border-color: var(--neon-gold); }
+.colab-guidance-error { border-color: var(--neon-magenta); }
+.colab-guidance-severity { color: var(--neon-cyan); font-family: var(--font-arcade); font-size: var(--text-badge); text-transform: uppercase; }
+.colab-guidance-warning .colab-guidance-severity { color: var(--neon-gold); }
+.colab-guidance-error .colab-guidance-severity { color: var(--neon-magenta); }
+.colab-guidance-title { color: var(--text-ash); font-size: var(--text-body); }
+.colab-guidance-body { margin: 0; color: var(--text-steel); font-size: var(--text-body); line-height: var(--leading-body); overflow-wrap: anywhere; }
+.colab-actions, .colab-account { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.colab-minutes { max-width: 120px; }
+.colab-link { color: var(--neon-cyan); font-size: var(--text-secondary); }
+.colab-link:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+.jobs-drop-target > .colab-session-panel { margin-bottom: var(--space-3); }

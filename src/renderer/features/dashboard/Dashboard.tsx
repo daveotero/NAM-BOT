@@ -11,6 +11,7 @@ import StopTrainingDialog, { findStoppableRuntime } from '../jobs/StopTrainingDi
 import { isActiveRuntime } from '../jobs/job-helpers'
 import { useTerminalLogs } from '../../hooks/useTerminalLogs'
 import TrainingStatistics from './TrainingStatistics'
+import ColabSessionPanel from '../colab/ColabSessionPanel'
 import DiagnosticSummaryCard, { type DiagnosticStatus, type DiagnosticSummary } from '../../components/DiagnosticSummaryCard'
 
 interface DashboardProps {
@@ -178,7 +179,7 @@ export default function Dashboard({ onNavigate }: DashboardProps): JSX.Element {
   const { logContents, logErrors, loadingLogIds, loadTerminalLog } = useTerminalLogs(queue)
   const [nowMs, setNowMs] = useState<number>(() => Date.now())
   const [pendingStopJobId, setPendingStopJobId] = useState<string | null>(null)
-  const [exportingJobId, setExportingJobId] = useState<string | null>(null)
+  const [exportingJobIds, setExportingJobIds] = useState<ReadonlySet<string>>(() => new Set())
   const [stopError, setStopError] = useState<{ jobId: string; message: string } | null>(null)
   const pendingStopJob = findStoppableRuntime(queue, pendingStopJobId)
 
@@ -193,11 +194,11 @@ export default function Dashboard({ onNavigate }: DashboardProps): JSX.Element {
   }
 
   const saveAndStop = async (jobId: string): Promise<void> => {
-    setExportingJobId(jobId)
+    setExportingJobIds(current => new Set(current).add(jobId))
     try {
       await stopTraining(jobId, 'Save and stop training', () => window.namBot.jobs.exportModel(jobId, true))
     } finally {
-      setExportingJobId(null)
+      setExportingJobIds(current => new Set([...current].filter(id => id !== jobId)))
     }
   }
 
@@ -310,6 +311,7 @@ export default function Dashboard({ onNavigate }: DashboardProps): JSX.Element {
         ))}
       </div>
       <div className="dashboard-panels">
+        <ColabSessionPanel shownJobIds={trainingJobs.map(job => job.jobId)} />
         {trainingJobs.length > 0 && (
           <div className="console-panel live-training-panel">
             <div className="console-panel-heading">
@@ -349,7 +351,7 @@ export default function Dashboard({ onNavigate }: DashboardProps): JSX.Element {
       </div>
       <StopTrainingDialog
         runtime={pendingStopJob}
-        exportInProgress={exportingJobId !== null}
+        exportInProgress={pendingStopJobId !== null && exportingJobIds.has(pendingStopJobId)}
         onKeepTraining={() => setPendingStopJobId(null)}
         onSaveAndStop={(id) => {
           setPendingStopJobId(null)

@@ -1,4 +1,5 @@
 import SaveReportButton from './SaveReportButton'
+import ColabJobStatus from '../colab/ColabJobStatus'
 import ConvergencePanel from './ConvergencePanel'
 import { useLayoutEffect, useRef, useState, type UIEvent } from 'react'
 import {
@@ -320,6 +321,8 @@ export default function RuntimeCard({
               Batch: {batchSourceName}
             </div>
           )}
+
+          <ColabJobStatus runtime={runtime} />
 
           {(runtime.status === 'running' || runtime.status === 'stopping') && progressPercent != null && (
             <div className="training-progress-group">

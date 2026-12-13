@@ -24,6 +24,7 @@ import AppTitleBar from './components/AppTitleBar'
 import WorkingIndicator from './components/WorkingIndicator'
 import { WorkspaceToolbarContext } from './components/WorkspaceToolbar'
 import { isActiveRuntime } from './features/jobs/job-helpers'
+import { useColabStore } from './state/colab-store'
 
 type PendingAppAction =
   | { type: 'navigate'; path: string }
@@ -156,6 +157,9 @@ function AppShell() {
     const unsub = subscribeToJobEvents()
     return () => { mounted = false; unsub() }
   }, [detectConda, loadSavedDiagnostics, loadSettings, loadPresets, loadJobs, loadUpdateStatus, subscribeToJobEvents])
+
+  // Colab state is pushed from the main process for as long as the window is open.
+  useEffect(() => useColabStore.getState().connect(), [])
 
   useEffect(() => {
     return window.namBot.events.onBackendValidationUpdated((summary: unknown) => {
