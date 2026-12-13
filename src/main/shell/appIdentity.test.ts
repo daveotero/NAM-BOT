@@ -67,6 +67,16 @@ describe('application identity', () => {
     })
   })
 
+  it('keeps a relaunch command of 255 characters and omits one Windows would silently drop', () => {
+    // A quoted path of n characters makes a command of n + 2.
+    const details = (length: number) => getWindowsAppDetails({
+      isPackaged: true, executablePath: 'C'.repeat(length - 2), appPath: 'unused', iconPath: 'C:\\icon.ico'
+    })
+    expect(details(255).relaunchCommand).toHaveLength(255)
+    expect(details(255).relaunchDisplayName).toBe('NAM-BOT')
+    expect(details(256)).toEqual({ appId: 'com.nambot.app', appIconPath: 'C:\\icon.ico', appIconIndex: 0 })
+  })
+
   it('quotes trailing backslashes and does not invent an icon when none is available', () => {
     expect(getWindowsAppDetails({ isPackaged: false, executablePath: 'C:\\electron.exe', appPath: 'C:\\Project\\' }))
       .toEqual({ appId: 'com.nambot.app.dev', relaunchDisplayName: 'NAM-BOT Dev',
