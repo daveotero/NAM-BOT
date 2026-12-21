@@ -131,7 +131,47 @@ export interface PackedPresetSubmodel extends JobPackedSubmodelSelection {
   channelCount?: number | null
 }
 
+/** Where a job trains: on this computer, or on a Google Colab GPU that NAM-BOT rents and manages. */
+export type JobTrainingTarget = 'local' | 'colab'
+
+export function normalizeJobTrainingTarget(value: unknown): JobTrainingTarget {
+  return value === 'colab' ? 'colab' : 'local'
+}
+
+/** Guidance Colab gave for a job, copied onto the job so it survives in history. */
+export interface JobColabGuidance {
+  code: string
+  severity: 'info' | 'warning' | 'error'
+  title: string
+  body: string
+}
+
+/** What a Colab job is doing on the Colab side. Present only on jobs that were sent to Colab. */
+export interface JobColabState {
+  /** True while the job sits in the queue because Colab has not provided a GPU yet. */
+  waitingForGpu: boolean
+  /** The Colab session phase last reported for this job, for example 'waiting-for-capacity'. */
+  phase: string | null
+  /** One short sentence for the current phase. */
+  message: string | null
+  /** ISO time of the next automatic attempt while waiting. */
+  nextRetryAt: string | null
+  attempt: number
+  guidance: JobColabGuidance | null
+  /** GPU the job trains or trained on, for example 'T4'. */
+  gpu: string | null
+  reconnectCount: number
+  /** Times the job was started again on a new runtime. */
+  restartCount: number
+  /** NAM-BOT closed or crashed mid-run; the next attempt reconnects to the runtime or starts over. */
+  resumePending?: boolean
+  /** Set when the job was queued for Colab but trained on this computer instead. */
+  fallback?: { at: string; reason: string }
+}
+
 export interface JobSpec {
+  /** Absent on jobs saved before Colab training existed; those train locally. */
+  trainingTarget?: JobTrainingTarget
   stopping?: TrainingStoppingPolicy
   /** Resolved defaults remain a snapshot; only choosing a different preset reapplies defaults. */
   stoppingSource?: 'defaults' | 'override'
@@ -252,6 +292,9 @@ export interface JobRuntimeState {
   stopMode?: JobStopMode | null
   userMessages: string[]
   errorCategory?: string | null
+  /** Where this run trains or trained. Absent on older records, which were local. 'local' after a Colab fallback. */
+  trainingTarget?: JobTrainingTarget
+  colab?: JobColabState
 }
 
 export interface QueueControlState {
@@ -336,6 +379,7 @@ export const A1_TRAINING_PRESET_VALUE_OVERRIDES: Pick<TrainingPresetValues, 'arc
 }
 
 export const defaultJobSpec: Omit<JobSpec, 'id' | 'createdAt' | 'updatedAt'> = {
+  trainingTarget: 'local',
   name: 'New Job',
   presetId: DEFAULT_PRESET_ID,
   appendPresetToModelFileName: false,
@@ -1172,6 +1216,7 @@ export function normalizeJobSpec(value: unknown): JobSpec {
     batchId: asOptionalTrimmedString(value.batchId),
     batchSourceName: asOptionalTrimmedString(value.batchSourceName),
     presetId,
+    trainingTarget: normalizeJobTrainingTarget(value.trainingTarget),
     stopping: normalizeStoppingPolicy(value.stopping),
     stoppingSource: value.stoppingSource === 'defaults' ? 'defaults' : 'override',
     appendPresetToModelFileName: typeof value.appendPresetToModelFileName === 'boolean'

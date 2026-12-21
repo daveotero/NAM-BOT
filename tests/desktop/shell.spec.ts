@@ -224,12 +224,16 @@ test('application identity preserves profiles and sets native Windows taskbar de
   const result = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-File',
     resolve('tests/desktop/windows-app-details.ps1'), '-WindowHandle', state.handle], { windowsHide: true })
   const details: unknown = JSON.parse(result.stdout)
+  const relaunchCommand = state.isPackaged
+    ? `"${state.executablePath}"`
+    : `"${state.executablePath}" "${state.appPath}"`
+  // Windows stores at most 255 characters of relaunch command. From a very deep folder the app
+  // sets neither the command nor its display name (Windows only honors them as a pair).
+  const storable = relaunchCommand.length <= 255
   expect(details).toMatchObject({
     appId: state.isPackaged ? 'com.nambot.app' : 'com.nambot.app.dev',
-    relaunchDisplayName: state.name,
-    relaunchCommand: state.isPackaged
-      ? `"${state.executablePath}"`
-      : `"${state.executablePath}" "${state.appPath}"`,
+    relaunchDisplayName: storable ? state.name : null,
+    relaunchCommand: storable ? relaunchCommand : null,
     relaunchIcon: `${state.isPackaged ? join(state.executablePath, '..', 'resources', 'icon.ico') : join(state.appPath, 'build', 'icon.ico')},0`
   })
   expect(errors).toEqual([])
@@ -270,7 +274,15 @@ test('native window lifecycle and application menu commands', async () => {
   await expect.poll(() => window.evaluate((win) => win.isVisible() && win.isFocused())).toBe(true)
   // Keep a distinct normal size so maximize/unmaximize both perform a transition.
   await window.evaluate((win) => win.setSize(1000, 700))
-  await expect.poll(() => window.evaluate((win) => win.getBounds())).toMatchObject({ width: 1000, height: 700 })
+  // Electron converts between logical and physical pixels, rounding outward, so away from 100%
+  // scaling Windows reports a few logical pixels more than were asked for (1002x703 at 125%).
+  // At 100% the size is exact; it is never smaller than requested at any scaling.
+  const rounding = await app.evaluate(({ BrowserWindow, screen }) =>
+    screen.getDisplayMatching(BrowserWindow.getAllWindows()[0].getBounds()).scaleFactor === 1 ? 0 : 3)
+  await expect.poll(() => window.evaluate((win, slack) => {
+    const { width, height } = win.getBounds()
+    return width >= 1000 && width <= 1000 + slack && height >= 700 && height <= 700 + slack ? 'requested size' : `${width}x${height}`
+  }, rounding)).toBe('requested size')
   await expect.poll(() => window.evaluate((win) => win.isMaximized())).toBe(false)
   await transitionNativeWindow('minimize')
   await expect.poll(() => window.evaluate((win) => win.isMinimized())).toBe(true)
@@ -1328,7 +1340,12 @@ test('Diagnostics and Setup Guide share section navigation and command styling',
   await app.evaluate(({ BrowserWindow }) => { const window = BrowserWindow.getAllWindows()[0]; window.setSize(1400, 950); window.webContents.setZoomFactor(1) })
   await chooseMenu('Help', 'Setup Guide')
   const guideNav = page.getByRole('navigation', { name: 'Setup guide sections' })
-  await expect(guideNav.getByRole('button')).toHaveText(['Existing setup', 'New environment', 'Links'])
+  await expect(guideNav.getByRole('button')).toHaveText(['Existing setup', 'New environment', 'Google Colab', 'Links'])
+  await guideNav.getByRole('button', { name: 'Google Colab', exact: true }).click()
+  await waitForPropertyScroll()
+  await expect(page.locator('#guide-colab-heading')).toBeFocused()
+  // No Google sign-in exists in the test profile, and the guide says so instead of failing.
+  await expect(page.locator('section[aria-labelledby="guide-colab-heading"]')).toContainText('You are not signed in to Google yet.')
   await guideNav.getByRole('button', { name: 'New environment', exact: true }).click()
   await waitForPropertyScroll()
   await expect(page.locator('#guide-new-heading')).toBeFocused()
@@ -1355,6 +1372,10 @@ test('settings property sections retain auto-save, browsing, validation, and def
   const toolbar = page.locator('.workspace-toolbar')
   const sections = page.getByRole('navigation', { name: 'Settings sections' })
   await expect(toolbar.getByRole('heading', { name: 'Settings', exact: true })).toHaveCount(1)
+  // Signed out, the Google Colab section offers the sign-in and nothing that needs an account.
+  await expect(sections.getByRole('button', { name: 'Google Colab', exact: true })).toBeVisible()
+  await expect(page.locator('section[aria-labelledby="settings-colab-heading"]').getByRole('button', { name: 'Sign in with Google', exact: true })).toBeEnabled()
+  await expect(page.locator('#colab-keep-warm')).toHaveCount(0)
   await page.locator('#settings-backend-mode').selectOption('conda-prefix')
   await page.locator('#settings-environment-prefix').fill(join(dataPath, 'environment'))
   await page.locator('#settings-backend-mode').selectOption('conda-name')

@@ -68,10 +68,17 @@ import {
   getDirname,
   getDisplayState,
   getStatusSentence,
-  getPlannedEpochsLabel
+  getPlannedEpochsLabel,
+  getColabQueueState,
+  getRuntimeLane
 } from './job-helpers'
 import RuntimeCard, { renderDisplayBadge } from './RuntimeCard'
 import StopTrainingDialog, { findStoppableRuntime } from './StopTrainingDialog'
+import ColabJobStatus from '../colab/ColabJobStatus'
+import ColabSessionPanel from '../colab/ColabSessionPanel'
+import TrainingTargetField from '../colab/TrainingTargetField'
+import { FREE_TIER_NOTICE_MESSAGE, FREE_TIER_NOTICE_TITLE, acknowledgeFreeTierNotice, needsFreeTierNotice } from '../colab/free-tier-notice'
+import { useColabStore } from '../../state/colab-store'
 import { handleCardToggleKeyDown, shouldIgnoreCardToggle } from '../../utils/card-toggle'
 import { formatPresetNameWithRewardTag } from '../about/aboutRewardPreset'
 import {
@@ -210,6 +217,11 @@ function DraftCard({ job, presets, onEdit, onQueue, onDuplicate, onBatchFromTemp
           <div className="job-meta-preset">
             <span className="meta-label">Preset:</span> <span className="queue-status-badge queued">{presetTag}</span> {presetName}
           </div>
+          {job.trainingTarget === 'colab' && (
+            <div className="job-meta-preset">
+              <span className="meta-label">Train on:</span> Google Colab
+            </div>
+          )}
           {job.batchSourceName && (
             <div className="job-batch-badge" title={`Created from ${job.batchSourceName}`}>
               Batch: {job.batchSourceName}
@@ -293,7 +305,7 @@ function SortableQueueItem({ runtime, queue, presets, index, reorderDisabled, on
   const presetName = preset?.name || runtime.frozenJob.presetId || 'Unknown'
   const presetTag = preset ? formatPresetArchitectureTag(preset) : 'CUSTOM'
   const isBlocked = runtime.errorCategory === 'a2_diagnostics_pending'
-  const headline = isBlocked ? getStatusSentence(runtime) : runtime.status === 'validating'
+  const headline = isBlocked ? getStatusSentence(runtime) : getColabQueueState(runtime) ? getStatusSentence(runtime) : runtime.status === 'validating'
     ? 'Validating job before queue'
     : index === 0
       ? `Next to train - 1 of ${queue.length}`
@@ -343,6 +355,7 @@ function SortableQueueItem({ runtime, queue, presets, index, reorderDisabled, on
               </div>
             </div>
           </div>
+          <ColabJobStatus runtime={runtime} />
         </div>
         <div className="job-actions queue-card-actions" onMouseDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
           {isBlocked && <a className="btn btn-sm btn-gold" href="#/diagnostics">Run Diagnostics</a>}
@@ -380,13 +393,14 @@ export default function Jobs() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now())
   const [pendingDeleteJob, setPendingDeleteJob] = useState<JobSpec | null>(null)
   const [pendingStopJobId, setPendingStopJobId] = useState<string | null>(null)
-  const [exportingJobId, setExportingJobId] = useState<string | null>(null)
+  const [exportingJobIds, setExportingJobIds] = useState<ReadonlySet<string>>(() => new Set())
   const pendingStopJob = findStoppableRuntime(queue, pendingStopJobId)
   const [skipDraftDeleteConfirm, setSkipDraftDeleteConfirm] = useState(false)
   const [queueingDraftIds, setQueueingDraftIds] = useState<Set<string>>(() => new Set())
   const batchEditorState = useAppStore((state) => state.batchEditorSession)
   const setBatchEditorState = useAppStore((state) => state.setBatchEditorSession)
   const [confirmResume, setConfirmResume] = useState(false)
+  const [pendingFreeTierQueue, setPendingFreeTierQueue] = useState<(() => void) | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const batchFileInputRef = useRef<HTMLInputElement>(null)
   const batchTemplateRef = useRef<BatchTemplateSource | null>(null)
@@ -720,7 +734,19 @@ export default function Jobs() {
     setPendingDeleteJob(job)
   }
 
+  /** Holds a free account's first Colab job until the free-tier notice is acknowledged. */
+  const holdForFreeTierNotice = (jobs: JobSpec[], proceed: () => void): boolean => {
+    if (!needsFreeTierNotice(jobs, useColabStore.getState().authState)) {
+      return false
+    }
+    setPendingFreeTierQueue(() => proceed)
+    return true
+  }
+
   const handleEnqueue = async (jobId: string) => {
+    if (holdForFreeTierNotice(drafts.filter((draft) => draft.id === jobId), () => void handleEnqueue(jobId))) {
+      return
+    }
     if (!markDraftQueueing(jobId)) {
       return
     }
@@ -755,6 +781,10 @@ export default function Jobs() {
 
     if (validDrafts.length === 0) {
       setQueueError('Cannot queue: No valid jobs found. Make sure all jobs have a name, input/output audio, and root directory.')
+      return
+    }
+
+    if (holdForFreeTierNotice(validDrafts, () => void handleQueueAll())) {
       return
     }
 
@@ -860,13 +890,13 @@ export default function Jobs() {
   })
 
   const handleExportModel = async (jobId: string, finishAfterExport = false): Promise<void> => {
-    setExportingJobId(jobId)
+    setExportingJobIds(current => new Set(current).add(jobId))
     try {
       await runAction(finishAfterExport ? 'Save and stop training' : 'Save snapshot', async () => {
         await window.namBot.jobs.exportModel(jobId, finishAfterExport)
       })
     } finally {
-      setExportingJobId(null)
+      setExportingJobIds(current => new Set([...current].filter(id => id !== jobId)))
     }
   }
 
@@ -1039,7 +1069,8 @@ export default function Jobs() {
 
         {jobsLoadError && <p role="alert">Could not load jobs: {jobsLoadError} <button className="btn btn-sm btn-secondary" onClick={() => void loadJobs()}>Retry</button></p>}
         {presetWarnings.map((warning) => <p role="status" key={warning} style={{ color: 'var(--neon-gold)' }}>{warning}</p>)}
-        {(queueControl.pauseReason || (queuedJobs.length > 0 && trainingJobs.length === 0)) && (
+        <ColabSessionPanel shownJobIds={[...trainingJobs, ...queuedJobs].map((runtime) => runtime.jobId)} />
+        {(queueControl.pauseReason || (queuedJobs.length > 0 && trainingJobs.length === 0 && !queuedJobs.some((runtime) => getColabQueueState(runtime) !== null))) && (
           <div className="queue-recovery-banner" role="status">
             <p>{queueControl.pauseReason === 'termination_unconfirmed'
               ? 'Queue paused: the previous training process may still be running. Confirm it has stopped before resuming.'
@@ -1143,9 +1174,9 @@ export default function Jobs() {
                       <SortableQueueItem
                         key={runtime.jobId}
                         runtime={runtime}
-                        queue={queuedJobs} // Logical queue for index calculation
+                        queue={queuedJobs.filter(job => getRuntimeLane(job) === getRuntimeLane(runtime))} // Position within its own lane
                         presets={presets}
-                        index={queuedJobs.findIndex(job => job.jobId === runtime.jobId)}
+                        index={queuedJobs.filter(job => getRuntimeLane(job) === getRuntimeLane(runtime)).findIndex(job => job.jobId === runtime.jobId)}
                         reorderDisabled={isFiltering}
                         onUnqueue={handleUnqueue}
                         onBatchFromRuntime={handleUseRuntimeAsTemplate}
@@ -1178,7 +1209,7 @@ export default function Jobs() {
                       onToggleLogs={(entry) => toggleLogs(entry.jobId)}
                       onCancel={handleCancel}
                       onExportModel={handleExportModel}
-                      isExporting={exportingJobId === runtime.jobId}
+                      isExporting={exportingJobIds.has(runtime.jobId)}
                       onForceStop={handleForceStop}
                       onCreateDraftFromRuntime={handleCreateDraftFromRuntime}
                       onUseRuntimeAsTemplate={handleUseRuntimeAsTemplate}
@@ -1216,7 +1247,7 @@ export default function Jobs() {
                       onToggleLogs={(entry) => toggleLogs(entry.jobId)}
                       onCancel={handleCancel}
                       onExportModel={handleExportModel}
-                      isExporting={exportingJobId === runtime.jobId}
+                      isExporting={exportingJobIds.has(runtime.jobId)}
                       onForceStop={handleForceStop}
                       onCreateDraftFromRuntime={handleCreateDraftFromRuntime}
                       onUseRuntimeAsTemplate={handleUseRuntimeAsTemplate}
@@ -1232,6 +1263,19 @@ export default function Jobs() {
           </div>
         )}
       </div>
+      <ConfirmDialog
+        isOpen={pendingFreeTierQueue !== null}
+        title={FREE_TIER_NOTICE_TITLE}
+        message={FREE_TIER_NOTICE_MESSAGE}
+        confirmLabel="I Understand, Queue"
+        confirmClassName="btn btn-green"
+        onConfirm={() => {
+          acknowledgeFreeTierNotice()
+          setPendingFreeTierQueue(null)
+          pendingFreeTierQueue?.()
+        }}
+        onCancel={() => setPendingFreeTierQueue(null)}
+      />
       <ConfirmDialog
         isOpen={confirmResume}
         title="Confirm Previous Training Stopped"
@@ -1267,7 +1311,7 @@ export default function Jobs() {
       />
       <StopTrainingDialog
         runtime={pendingStopJob}
-        exportInProgress={exportingJobId !== null}
+        exportInProgress={pendingStopJobId !== null && exportingJobIds.has(pendingStopJobId)}
         onKeepTraining={() => setPendingStopJobId(null)}
         onSaveAndStop={(id) => {
           setPendingStopJobId(null)
@@ -1707,6 +1751,10 @@ function JobEditor({
           </section>
           <section className="property-section" aria-labelledby="job-training-heading">
             <h2 id="job-training-heading" tabIndex={-1}>Training</h2>
+            <TrainingTargetField
+              value={editedJob.trainingTarget ?? 'local'}
+              onChange={(trainingTarget) => onSessionChange({ ...session, job: { ...editedJob, trainingTarget } })}
+            />
             <div className="property-row">
               <label className="form-label" htmlFor="preset-select">Preset</label>
               <div className="property-control">

@@ -6,9 +6,11 @@ import WorkspaceToolbar from '../../components/WorkspaceToolbar'
 import PropertySheet, { PropertySection } from '../../components/PropertySheet'
 import WorkingIndicator from '../../components/WorkingIndicator'
 import { DraftTextInput } from '../../components/DraftInput'
+import ColabSettingsSection from '../colab/ColabSettingsSection'
 
 const SETTINGS_SECTIONS = [
   { id: 'settings-backend', label: 'Backend' },
+  { id: 'settings-colab', label: 'Google Colab' },
   { id: 'settings-folders', label: 'Folders' },
   { id: 'settings-author', label: 'Author' },
   { id: 'settings-application', label: 'Application' }
@@ -290,6 +292,9 @@ export default function Settings() {
               </p>
             )}
           </div>
+        </PropertySection>
+        <PropertySection id="settings-colab" title="Google Colab">
+          <ColabSettingsSection />
         </PropertySection>
         <PropertySection id="settings-folders" title="Folders">
 

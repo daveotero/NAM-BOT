@@ -8,6 +8,19 @@ NAM-BOT needs a Conda environment containing Neural Amp Modeler and PyTorch. The
 - [Train your first model](#train-your-first-model)
 - [Troubleshoot setup](#troubleshoot-setup)
 
+Development builds can also [train on a Google GPU](#train-on-google-colab-instead-in-development) without a local Python environment. That feature is not in a released version yet.
+
+## Train on Google Colab instead (in development)
+
+*Not in a released version yet.* This path skips Conda, PyTorch, and local Diagnostics.
+
+1. Install the desktop app (below).
+2. Open **Settings > Google Colab**, choose **Sign in with Google**, approve in your browser, and return to NAM-BOT.
+3. In **Jobs**, create a job, choose **Google Colab** under **Train on**, then save and queue it. A free account sees a one-time notice about free GPU limits first.
+4. Keep NAM-BOT open and the computer awake and online until the model is downloaded.
+
+The in-app **Setup Guide** has the same steps under **Train on Google Colab**. Read [Train on Google Colab](colab-training.md) first for what a free account can expect and what is uploaded to Google.
+
 ## Install the desktop app
 
 Download a build from [NAM-BOT releases](https://github.com/daveotero/nam-bot/releases). Use the Windows installer for Windows, or the matching Apple Silicon (`arm64`) or Intel (`x64`) DMG for macOS. On Mac, open the DMG and move NAM-BOT into Applications before launching it.

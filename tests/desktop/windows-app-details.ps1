@@ -41,6 +41,7 @@ public static class WindowAppDetails {
       PropertyValue value;
       store.GetValue(ref key, out value);
       try {
+        if (value.type == 0) return null; // VT_EMPTY: the window has no such property.
         if (value.type != 31) throw new InvalidOperationException("Expected a Windows string property, got " + value.type);
         return Marshal.PtrToStringUni(value.text);
       } finally { PropVariantClear(ref value); }

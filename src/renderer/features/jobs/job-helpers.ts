@@ -16,6 +16,18 @@ export type ActiveRuntimeStatus = 'preparing' | 'running' | 'stopping' | 'finali
 export const ACTIVE_RUNTIME_STATUSES: ActiveRuntimeStatus[] = ['preparing', 'running', 'stopping', 'finalizing']
 export const FORCE_STOP_DELAY_MS = 10_000
 
+/** A queued Colab job that is waiting for a GPU or to reconnect. Neither is an error. */
+export function getColabQueueState(runtime: JobRuntimeState): 'waiting' | 'resuming' | null {
+  if (runtime.status !== 'queued') return null
+  if (runtime.errorCategory === 'colab_resume_pending' || runtime.colab?.resumePending) return 'resuming'
+  return runtime.errorCategory === 'colab_waiting_for_gpu' || runtime.colab?.waitingForGpu ? 'waiting' : null
+}
+
+/** Local and Colab runs have separate lanes: one of each can train at the same time. */
+export function getRuntimeLane(runtime: JobRuntimeState): 'local' | 'colab' {
+  return (runtime.trainingTarget ?? runtime.frozenJob.trainingTarget) === 'colab' ? 'colab' : 'local'
+}
+
 export type QueueDisplayState = 'Queued' | 'Running' | 'Successful' | 'Error'
 
 export function filenameWithoutExt(filePath: string): string {
@@ -198,6 +210,9 @@ export function getDisplayState(runtime: JobRuntimeState): QueueDisplayState {
 
 export function getDetailedDeviceLabel(runtime: JobRuntimeState): string {
   const deviceSummary = runtime.deviceSummary
+  if (getRuntimeLane(runtime) === 'colab' && !deviceSummary?.deviceName) {
+    return runtime.colab?.gpu ? `Google Colab ${runtime.colab.gpu} GPU` : 'Google Colab GPU'
+  }
   if (!deviceSummary) return 'Checking Python environment'
   if (deviceSummary.acceleratorUsed === 'gpu' && deviceSummary.deviceName) {
     return `GPU: ${deviceSummary.deviceName}`
@@ -455,6 +470,9 @@ export function getStatusSentence(runtime: JobRuntimeState): string {
     if (runtime.errorCategory === 'a2_diagnostics_pending') {
       return 'Run Diagnostics to confirm NAM 0.13.0+ before this A2 job can start.'
     }
+    const colabState = getColabQueueState(runtime)
+    if (colabState === 'waiting') return 'Waiting for a Google GPU'
+    if (colabState === 'resuming') return 'Waiting to reconnect to Google Colab'
 
     return 'Waiting in queue'
   }

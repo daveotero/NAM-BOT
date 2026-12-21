@@ -1,5 +1,8 @@
 import type { App, AppDetailsOptions } from 'electron'
 
+/** Windows keeps a relaunch command of at most this many characters and silently drops a longer one. */
+const MAX_RELAUNCH_COMMAND_LENGTH = 255
+
 export interface AppIdentity {
   appId: string
   name: string
@@ -43,10 +46,12 @@ export function getWindowsAppDetails(input: WindowsAppDetailsInput): AppDetailsO
   const launchArguments = input.isPackaged
     ? [input.executablePath]
     : [input.executablePath, input.appPath]
+  const relaunchCommand = launchArguments.map(quoteWindowsArgument).join(' ')
   return {
     appId: identity.appId,
-    relaunchDisplayName: identity.name,
-    relaunchCommand: launchArguments.map(quoteWindowsArgument).join(' '),
+    // Windows only honors the command and its display name together, so a command too long to
+    // store (an install or checkout in a very deep folder) leaves both out.
+    ...(relaunchCommand.length <= MAX_RELAUNCH_COMMAND_LENGTH ? { relaunchDisplayName: identity.name, relaunchCommand } : {}),
     ...(input.iconPath ? { appIconPath: input.iconPath, appIconIndex: 0 } : {})
   }
 }

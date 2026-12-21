@@ -148,6 +148,7 @@ NAM-BOT blocks the compromised Lightning versions `2.6.2` and `2.6.3` before imp
 | Understand training activity and lifetime totals               | [Dashboard](./docs/dashboard.md)     |
 | Change my environment or application defaults                  | [Settings](./docs/settings.md)       |
 | Work through a setup or launch problem                         | [Diagnostics](./docs/diagnostics.md) |
+| Train on a Google GPU (in development, not yet released)       | [Google Colab](./docs/colab-training.md) |
 
 For release history, see the [changelog](./CHANGELOG.md). Developer references are under [Run from source](#run-from-source).
 

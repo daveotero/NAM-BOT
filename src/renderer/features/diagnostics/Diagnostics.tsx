@@ -21,6 +21,10 @@ import DiagnosticSummaryCard, {
   getDiagnosticStatusLabel as getStatusLabel,
   type DiagnosticStatus, type DiagnosticSummary
 } from '../../components/DiagnosticSummaryCard'
+import { useColabStore } from '../../state/colab-store'
+import ColabAlternativePanel from '../colab/ColabAlternativePanel'
+import { getColabDiagnosticRows } from '../colab/colab-diagnostics'
+import { getColabDiagnosticSummary } from '../colab/colab-presentation'
 
 const DIAGNOSTICS_SECTIONS = [
   { id: 'diagnostics-overview', label: 'Overview' },
@@ -1386,6 +1390,11 @@ export default function Diagnostics() {
   const loadAcceleratorDiagnostics = useAppStore((state) => state.loadAcceleratorDiagnostics)
   const loadTrainingLaunchDiagnostics = useAppStore((state) => state.loadTrainingLaunchDiagnostics)
   const loadNamVersionInfo = useAppStore((state) => state.loadNamVersionInfo)
+  const colabAvailable = useColabStore((state) => state.available)
+  const colabAuthState = useColabStore((state) => state.authState)
+  const colabSettings = useColabStore((state) => state.settings)
+  const colabStatus = useColabStore((state) => state.status)
+  const colab = { available: colabAvailable, authState: colabAuthState, settings: colabSettings, status: colabStatus }
 
   const isChecking = isLoading || isBackendValidationLoading || isAcceleratorDiagnosticsLoading || isTrainingLaunchDiagnosticsLoading || isNamVersionInfoLoading
   const diagnosticErrors = [
@@ -1400,13 +1409,14 @@ export default function Diagnostics() {
   const acceleratorGuidance = getAcceleratorGuidance(acceleratorDiagnostics, settings)
   const diagnosticsJson = JSON.stringify(buildDiagnosticsExportPayload(settings, validation, acceleratorDiagnostics, trainingLaunchDiagnostics), null, 2)
   const aiTroubleshootingPrompt = buildAiTroubleshootingPrompt(settings, validation, acceleratorDiagnostics, trainingLaunchDiagnostics)
-  const tiles = getSummaryTiles(validation, acceleratorDiagnostics, trainingLaunchDiagnostics, namVersionInfo)
+  const tiles = [...getSummaryTiles(validation, acceleratorDiagnostics, trainingLaunchDiagnostics, namVersionInfo), getColabDiagnosticSummary(colab)]
   const actions = buildActionItems(settings, validation, acceleratorDiagnostics, trainingLaunchDiagnostics, namVersionInfo, acceleratorGuidance)
   const matrixGroups: MatrixGroup[] = [
     { title: 'Backend', rows: getBackendRows(validation) },
     { title: 'Training Launch', rows: getTrainingLaunchRows(trainingLaunchDiagnostics) },
     { title: 'Accelerator', rows: getAcceleratorRows(acceleratorDiagnostics) },
-    { title: 'NAM Version', rows: getVersionRows(namVersionInfo) }
+    { title: 'NAM Version', rows: getVersionRows(namVersionInfo) },
+    { title: 'Google Colab', rows: getColabDiagnosticRows(colab) }
   ]
 
   useEffect(() => {
@@ -1486,6 +1496,7 @@ export default function Diagnostics() {
 
         <PropertySection id="diagnostics-actions" title="Actions">
           <ActionCenter actions={actions} allReady={isSetupReady(validation, acceleratorDiagnostics, trainingLaunchDiagnostics)} onOpenSettings={() => navigate('/settings')} />
+          <ColabAlternativePanel acceleratorDiagnostics={acceleratorDiagnostics} onOpenSettings={() => navigate('/settings')} />
         </PropertySection>
         <DiagnosticMatrix groups={matrixGroups} />
 

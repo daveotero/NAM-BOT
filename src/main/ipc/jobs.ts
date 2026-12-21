@@ -256,6 +256,9 @@ export function setupJobIpcHandlers(): void {
   const queueManager = getQueueManager()
   queueManager.setSettings(loadSettings())
   recoverDraftQueueTransaction(queueManager)
+  // A Colab run that outlived the last session is reconnected as soon as the Colab service
+  // and the Google sign-in are back, without waiting for Resume Queue.
+  queueManager.watchForColabReattach()
 
   queueManager.on('queueUpdated', (queue: JobRuntimeState[]) => {
     broadcastQueue(queue)
@@ -536,7 +539,8 @@ export function setupJobIpcHandlers(): void {
   ipcMain.handle('jobs:exportModel', async (event, jobId: unknown, finishAfterExport: unknown = false) => {
     if (typeof jobId !== 'string' || typeof finishAfterExport !== 'boolean') throw new Error('Invalid model export request.')
     try {
-      const runtime = queueManager.getCurrentJob()
+      // A local job and a Colab job can train at the same time: look the run up by its ID.
+      const runtime = queueManager.getCurrentJob(jobId)
       if (!runtime || runtime.jobId !== jobId || runtime.status !== 'running') throw new Error('This job is no longer training.')
       const filename = buildSnapshotFilename(runtime.frozenJob, new Date(), runtime.frozenPreset?.name, runtime.checkpointSummary?.bestValidationEsr)
       const options: SaveDialogOptions = {

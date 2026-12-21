@@ -7,6 +7,7 @@ import type { UpdateStatus } from '../shared/update'
 import type { QueueControlState } from '../shared/training'
 import type { TrainingStatistics } from '../shared/training-statistics'
 import type { AppSettings } from '../main/types'
+import type { ColabAuthState, ColabGpuOption, ColabSessionStatus, ColabSettings } from '../main/types/colab'
 import { stripIpcErrorPrefix } from '../shared/ipc-errors'
 
 /** ipcRenderer.invoke, with main-process errors reduced to the message their handler threw. */
@@ -91,6 +92,22 @@ export interface NamBotApi {
     getStatus: () => Promise<UpdateStatus>
     openLatestRelease: () => Promise<void>
     openLatestChangelog: () => Promise<void>
+  }
+  /** Colab remote training: Google sign-in, the GPU session and its settings. */
+  colab: {
+    getAuthState: () => Promise<ColabAuthState>
+    /** Opens Google sign-in in the browser; resolves when it ends (signed in, error, or canceled). */
+    signIn: () => Promise<ColabAuthState>
+    cancelSignIn: () => Promise<void>
+    signOut: () => Promise<void>
+    getStatus: () => Promise<ColabSessionStatus>
+    listGpuOptions: () => Promise<ColabGpuOption[]>
+    releaseRuntime: () => Promise<void>
+    getSettings: () => Promise<ColabSettings>
+    /** Resolves with the settings as stored (range-checked). */
+    saveSettings: (settings: ColabSettings) => Promise<ColabSettings>
+    onStatus: (callback: (status: ColabSessionStatus) => void) => () => void
+    onAuthState: (callback: (state: ColabAuthState) => void) => () => void
   }
   events: {
     onQueueControlUpdated: (callback: (state: QueueControlState) => void) => () => void
@@ -189,6 +206,27 @@ const api: NamBotApi = {
     getStatus: () => invoke('updates:getStatus'),
     openLatestRelease: () => invoke('updates:openLatestRelease'),
     openLatestChangelog: () => invoke('updates:openLatestChangelog')
+  },
+  colab: {
+    getAuthState: () => invoke('colab:getAuthState'),
+    signIn: () => invoke('colab:signIn'),
+    cancelSignIn: () => invoke('colab:cancelSignIn'),
+    signOut: () => invoke('colab:signOut'),
+    getStatus: () => invoke('colab:getStatus'),
+    listGpuOptions: () => invoke('colab:listGpuOptions'),
+    releaseRuntime: () => invoke('colab:releaseRuntime'),
+    getSettings: () => invoke('colab:getSettings'),
+    saveSettings: (settings) => invoke('colab:saveSettings', settings),
+    onStatus: (callback) => {
+      const handler = (_event: Electron.IpcRendererEvent, status: ColabSessionStatus): void => callback(status)
+      ipcRenderer.on('colab:status', handler)
+      return () => ipcRenderer.removeListener('colab:status', handler)
+    },
+    onAuthState: (callback) => {
+      const handler = (_event: Electron.IpcRendererEvent, state: ColabAuthState): void => callback(state)
+      ipcRenderer.on('colab:auth-state', handler)
+      return () => ipcRenderer.removeListener('colab:auth-state', handler)
+    }
   },
   events: {
     onQueueControlUpdated: (callback) => {

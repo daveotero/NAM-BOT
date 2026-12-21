@@ -14,9 +14,13 @@ function AppStatusBar({ onNavigate }: AppStatusBarProps): JSX.Element {
   const accelerator = useAppStore(state => state.acceleratorDiagnostics)
   const queue = useAppStore(state => state.queue)
   const control = useAppStore(state => state.queueControl)
-  const active = queue.find(job => isActiveRuntime(job.status))
+  // One local and one Colab run can be active at the same time.
+  const activeRuns = queue.filter(job => isActiveRuntime(job.status))
+  const activeSummary = activeRuns.map(job => {
+    const percent = getProgressPercent(job)
+    return percent === null ? job.jobName : `${job.jobName} ${Math.round(percent)}%`
+  }).join(' · ')
   const queued = queue.filter(job => job.status === 'queued').length
-  const percent = active ? getProgressPercent(active) : null
   const activity = getTitleBarActivity(queue, control)
   const backendLabel = checking ? 'Checking backend' : validation ? validation.overallOk ? 'Backend ready' : 'Backend needs attention' : 'Backend not checked'
   // At launch these are the last saved results, so the tooltip says how old they are.
@@ -33,10 +37,10 @@ function AppStatusBar({ onNavigate }: AppStatusBarProps): JSX.Element {
         {backendLabel}
       </button>
       <button className="status-accelerator" onClick={() => onNavigate('/diagnostics')} title={acceleratorTitle}>{acceleratorLabel}</button>
-      <button className="status-current-job" onClick={() => onNavigate('/jobs')} title={active ? `${activity}: ${active.jobName}` : activity}>
+      <button className="status-current-job" onClick={() => onNavigate('/jobs')} title={activeRuns.length > 0 ? `${activity}: ${activeSummary}` : activity}>
         <span className="status-activity" role="status" aria-live="polite" aria-atomic="true">{activity}</span>
-        {active && <span className="status-job-name">{active.jobName}</span>}
-        {percent !== null && <span>{Math.round(percent)}%</span>}
+        {activeRuns.length > 1 && <span>{activeRuns.length} runs</span>}
+        {activeRuns.length > 0 && <span className="status-job-name">{activeSummary}</span>}
       </button>
       <button className="status-queue" onClick={() => onNavigate('/jobs')}>Queue: {queued}</button>
     </footer>

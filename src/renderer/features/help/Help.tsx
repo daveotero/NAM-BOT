@@ -1,10 +1,12 @@
 import { type JSX, useState } from 'react'
 import PropertySheet, { PropertySection } from '../../components/PropertySheet'
 import CopyableCodeBlock from '../../components/CopyableCodeBlock'
+import ColabGuideSection from '../colab/ColabGuideSection'
 
 const GUIDE_SECTIONS = [
   { id: 'guide-existing', label: 'Existing setup' },
   { id: 'guide-new', label: 'New environment' },
+  { id: 'guide-colab', label: 'Google Colab' },
   { id: 'guide-links', label: 'Links' }
 ]
 
@@ -131,7 +133,7 @@ function renderGuideIntro(mode: GuideMode): JSX.Element {
       marginBottom: '16px'
     }}>
       <p className="ui-text-body" style={{ color: 'var(--text-steel)', margin: 0 }}>
-        <strong>Standard path:</strong> Install the CPU build for Windows. You can install a compatible GPU build later.
+        <strong>Standard path:</strong> Install the CPU build for Windows. You can install a compatible GPU build later. No GPU in this computer? Training on the processor works but is slow; see <strong>Google Colab</strong> below to use a free Google GPU instead.
       </p>
     </div>
   )
@@ -401,6 +403,10 @@ export default function Help() {
               </>
             )}
           </div>
+        </PropertySection>
+
+        <PropertySection id="guide-colab" title="Train on Google Colab (no GPU needed)">
+          <ColabGuideSection />
         </PropertySection>
 
         <PropertySection id="guide-links" title="Links">
