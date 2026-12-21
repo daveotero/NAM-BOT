@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parseState } from './session-state'
@@ -320,6 +320,28 @@ describe('one runtime for consecutive jobs', () => {
     expect(harness.world.cells.filter((cell) => cell.kind === 'training')).toHaveLength(3)
   })
 
+  it('distinguishes different audio with identical names, lengths and modification times', async () => {
+    const harness = createHarness()
+    const { job } = harness.request('job-1')
+    mkdirSync(join(harness.root, 'other'))
+    job.outputAudioPath = join(harness.root, 'other', 'input.wav')
+    const stamp = new Date('2026-12-10T08:00:00Z')
+    const capture = (path: string, value: number): void => {
+      writeFileSync(path, Buffer.alloc(131072, value))
+      utimesSync(path, stamp, stamp)
+    }
+    capture(job.inputAudioPath, 1)
+    capture(job.outputAudioPath, 2)
+    expect((await harness.clock.runUntil(harness.start('job-1', { job }).promise)).outcome).toBe('completed')
+    capture(job.outputAudioPath, 3)
+    expect((await harness.clock.runUntil(harness.start('job-2', { job: { ...job, id: 'job-2' } }).promise)).outcome).toBe('completed')
+
+    const uploads = harness.world.uploads.filter((path: string): boolean => path.includes('/data/'))
+    expect(harness.world.createdCount()).toBe(1)
+    expect(uploads).toHaveLength(3)
+    expect(new Set(uploads).size).toBe(3)
+  })
+
   it('gets a new runtime when Colab took the idle one back between jobs', async () => {
     const harness = createHarness({ settings: { keepWarmMinutes: 30 } })
     harness.world.paidAccount()
@@ -472,9 +494,20 @@ describe('staying connected', () => {
 })
 
 describe('when Colab takes the runtime back', () => {
+  it('mirrors the first validated checkpoint before the five-minute refresh on short jobs', async () => {
+    const harness = createHarness()
+    const { promise, request } = harness.start('job-1')
+    await harness.clock.advance(30_000)
+    expect(harness.engine.getStatus().phase).toBe('training')
+    const best = join(request.workspaceDir, 'colab-resume', 'outputs', '2026-12-10-08-00-01', '0000_10_1.000e-3_1.000e-6.ckpt')
+    expect(readFileSync(best, 'utf8')).toBe('validated')
+    expect((await harness.clock.runUntil(promise)).outcome).toBe('completed')
+  })
+
   it('starts the job again on a new runtime when no checkpoint was saved yet', async () => {
     const harness = createHarness()
     harness.world.totalEpochs = 30
+    harness.world.epochMs = 3 * MINUTE
     const { promise, recorder, request } = harness.start('job-1')
     await harness.clock.advance(2 * MINUTE)
     harness.world.reclaim()

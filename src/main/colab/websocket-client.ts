@@ -3,7 +3,7 @@
 // Colab transport uses this small client, which also lets us send the proxy-token header.
 import { createHash, randomBytes } from 'crypto'
 import { request as httpsRequest } from 'https'
-import { request as httpRequest, IncomingMessage } from 'http'
+import { request as httpRequest, ClientRequest, IncomingMessage } from 'http'
 import { Duplex } from 'stream'
 import log from 'electron-log/main'
 import type { HeaderWebSocket, HeaderWebSocketEvent } from './jupyter-transport'
@@ -77,6 +77,7 @@ type Listener = (event: HeaderWebSocketEvent) => void
 
 export class UpgradeWebSocket implements HeaderWebSocket {
   readyState = 0
+  private handshake: ClientRequest | null = null
   private socket: Duplex | null = null
   private listeners: Record<string, Listener[]> = { open: [], message: [], close: [], error: [] }
   private pending: Buffer = Buffer.alloc(0)
@@ -100,7 +101,13 @@ export class UpgradeWebSocket implements HeaderWebSocket {
         'Sec-WebSocket-Key': key
       }
     })
+    this.handshake = req
     req.on('upgrade', (res: IncomingMessage, socket: Duplex, head: Buffer) => {
+      this.handshake = null
+      if (this.readyState !== 0) {
+        socket.destroy()
+        return
+      }
       if (res.headers['sec-websocket-accept'] !== computeAcceptKey(key)) {
         socket.destroy()
         this.fail('WebSocket handshake returned an invalid accept key')
@@ -137,6 +144,11 @@ export class UpgradeWebSocket implements HeaderWebSocket {
   }
 
   close(): void {
+    if (this.handshake) {
+      this.readyState = 2
+      this.handshake.destroy()
+      this.handshake = null
+    }
     if (this.socket && this.readyState === 1) {
       this.readyState = 2
       const payload = Buffer.alloc(2)
@@ -154,6 +166,8 @@ export class UpgradeWebSocket implements HeaderWebSocket {
   }
 
   private fail(message: string): void {
+    this.handshake = null
+    if (this.readyState >= 2) return
     this.emit('error', { message })
     this.emitClose(1006, message)
   }

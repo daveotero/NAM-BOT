@@ -232,6 +232,32 @@ afterEach(() => {
 })
 
 describe('training target routing', () => {
+  it('drops discarded ESR points and reads replacement epochs after a checkpoint restart', async () => {
+    const manager = createQueueManager()
+    const job = buildJobSpec()
+    const record = (epoch: number, esr: number): string =>
+      `${JSON.stringify({ epoch, step: epoch * 12, models: [{ submodelIndex: 0, submodelName: 'channels_3', esr }] })}\n`
+    const first = record(1, 0.03)
+    service.onRun = ({ request, handlers }): void => {
+      writeFileSync(join(request.workspaceDir, 'esr-history.jsonl'), first + record(2, 0.02) + record(3, 0.01))
+      handlers.onStarted({ runtime: { id: 'one', gpu: 'T4', startedAt: new Date().toISOString() }, resumed: false })
+      handlers.onEpochProgress?.(3, 0.01)
+    }
+    manager.addToQueue(job)
+    const processing = manager.startQueue()
+    await vi.waitFor(() => expect(manager.getCurrentJob(job.id)?.esrHistory).toHaveLength(3))
+    const { request, handlers, settle } = service.runs[0]
+    handlers.onRestarted?.({
+      reason: 'runtime-reclaimed', resumedFromCheckpoint: true, resumedFromEpoch: 1, restartCount: 1, message: 'Resuming.'
+    })
+    expect(manager.getCurrentJob(job.id)).toMatchObject({ currentEpoch: 1, esrHistory: [{ epoch: 1 }] })
+    writeFileSync(join(request.workspaceDir, 'esr-history.jsonl'), first + record(2, 0.04))
+    handlers.onStarted({ runtime: { id: 'two', gpu: 'T4', startedAt: new Date().toISOString() }, resumed: false })
+    expect(manager.getCurrentJob(job.id)?.esrHistory).toMatchObject([{ epoch: 1 }, { epoch: 2, models: [{ esr: 0.04 }] }])
+    settle(colabResult('canceled'))
+    await processing
+  })
+
   it('trains a Colab job through the Colab service with the same records as a local job', async () => {
     const manager = createQueueManager()
     const job = buildJobSpec({ appendPresetToModelFileName: true, saveTrainingHtml: true })
@@ -533,7 +559,7 @@ describe('stopping a Colab job', () => {
     expect(manager.getQueue()[0].userMessages.at(-1)).toContain('released from Settings')
   })
 
-  it('offers live export and Save & stop on a Colab run, which has no local process', async () => {
+  it.each(['single', 'packed'])('offers live export and Save & stop from %s Colab checkpoints', async (kind: string): Promise<void> => {
     const manager = createQueueManager()
     const job = buildJobSpec()
     let activeRun: FakeRun | null = null
@@ -542,8 +568,15 @@ describe('stopping a Colab job', () => {
       // Mirrored by the service once the remote trainer is ready and has a checkpoint.
       mkdirSync(join(run.request.workspaceDir, 'training-controls'), { recursive: true })
       writeFileSync(join(run.request.workspaceDir, 'training-controls', 'ready.json'), '{}')
-      mkdirSync(join(run.request.outputRootDir, '2020-01-01-00-00-00'), { recursive: true })
-      writeFileSync(join(run.request.outputRootDir, '2020-01-01-00-00-00', '0000_10_1.000e-3_1.000e-6.ckpt'), 'checkpoint')
+      const checkpoints = join(run.request.workspaceDir, 'colab-resume', 'outputs', '2020-01-01-00-00-00', 'lightning_logs', 'version_0', 'checkpoints')
+      mkdirSync(checkpoints, { recursive: true })
+      const filename = kind === 'single' ? '0000_10_1.000e-3_1.000e-6.ckpt' : 'channels_8.ckpt'
+      writeFileSync(join(checkpoints, filename), 'checkpoint')
+      if (kind === 'packed') {
+        writeFileSync(join(checkpoints, 'packed_best.json'), JSON.stringify({
+          submodels: [{ submodel_index: 0, submodel_name: 'channels_8', best_metric: 0.001, checkpoint_path: `/content/checkpoints/${filename}` }]
+        }))
+      }
       run.handlers.onStarted({ runtime: { id: 'runtime-1', gpu: 'T4', startedAt: new Date().toISOString() }, resumed: false })
     }
     requestTrainingControlMock.mockImplementation(async (workspace, action, isActive) => {
@@ -561,6 +594,8 @@ describe('stopping a Colab job', () => {
     const running = manager.startQueue()
     await vi.waitFor(() => expect(manager.getCurrentJob(job.id)?.trainingControlReady).toBe(true))
     await vi.waitFor(() => expect(manager.getCurrentJob(job.id)?.checkpointSummary?.bestCheckpointPath).toBeTruthy())
+    expect(existsSync(manager.getCurrentJob(job.id)?.checkpointSummary?.bestCheckpointPath ?? '')).toBe(true)
+    expect(manager.getCurrentJob(job.id)?.resolvedRunDirectory).toBeFalsy()
     const destination = join(job.outputRootDir, 'colab-snapshot.nam')
     await manager.exportTrainingModel(job.id, destination, true)
     await running
@@ -568,6 +603,7 @@ describe('stopping a Colab job', () => {
     expect(requestTrainingControlMock.mock.calls.map((call) => call[1])).toEqual(['export', 'finish'])
     expect(existsSync(destination)).toBe(true)
     expect(manager.getQueue()[0]).toMatchObject({ status: 'succeeded', finishedEarly: true })
+    expect(manager.getQueue()[0].resolvedRunDirectory).toBe(join(service.runs[0].request.outputRootDir, '2020-01-01-00-00-00'))
   })
 })
 

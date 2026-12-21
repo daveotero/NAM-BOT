@@ -1,5 +1,32 @@
-import { describe, expect, it } from 'vitest'
-import { computeAcceptKey, decodeFrames, encodeClientFrame } from './websocket-client'
+import { EventEmitter } from 'events'
+import { describe, expect, it, vi } from 'vitest'
+import { computeAcceptKey, decodeFrames, encodeClientFrame, UpgradeWebSocket } from './websocket-client'
+
+const request = vi.hoisted(() => vi.fn())
+vi.mock('https', () => ({ request }))
+
+it('cancels an unfinished upgrade and discards a late server handshake', () => {
+  const req = Object.assign(new EventEmitter(), { destroy: vi.fn(), end: vi.fn() })
+  request.mockReturnValueOnce(req)
+  const ws = new UpgradeWebSocket('wss://example.test/channels', {})
+  const open = vi.fn()
+  const close = vi.fn()
+  const error = vi.fn()
+  ws.addEventListener('open', open)
+  ws.addEventListener('close', close)
+  ws.addEventListener('error', error)
+  ws.close()
+  expect(req.destroy).toHaveBeenCalledOnce()
+  const key = request.mock.calls[0][0].headers['Sec-WebSocket-Key']
+  const socket = Object.assign(new EventEmitter(), { destroy: vi.fn() })
+  req.emit('upgrade', { headers: { 'sec-websocket-accept': computeAcceptKey(key) } }, socket, Buffer.alloc(0))
+  req.emit('error', new Error('request destroyed'))
+  expect(socket.destroy).toHaveBeenCalledOnce()
+  expect(open).not.toHaveBeenCalled()
+  expect(error).not.toHaveBeenCalled()
+  expect(close).toHaveBeenCalledOnce()
+  expect(ws.readyState).toBe(3)
+})
 
 function serverFrame(opcode: number, payload: Buffer, fin = true): Buffer {
   const length = payload.length

@@ -387,6 +387,9 @@ export class FakeColab {
         if (path.startsWith(`${checkpoints}/checkpoint_epoch_`)) runtime.files.delete(path)
       }
       runtime.files.set(`${checkpoints}/checkpoint_epoch_epoch=${String(epoch - 1).padStart(4, '0')}.ckpt`, Buffer.from(`ckpt-${epoch}`))
+      if (epoch === 1) {
+        runtime.files.set(`${workspace}/outputs/${trainer.runFolder}/0000_10_1.000e-3_1.000e-6.ckpt`, Buffer.from('validated'))
+      }
     }
     const requestPath = `${workspace}/training-controls/request.json`
     const request = runtime.files.get(requestPath)

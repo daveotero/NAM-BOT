@@ -361,25 +361,37 @@ export class JupyterRuntimeClient {
     while (!signal.aborted) {
       try {
         const info = await this.connection.get()
+        if (signal.aborted) break
         const sessionId = randomUUID()
         const url = `${info.url.replace(/\/$/, '').replace(/^http/, 'ws')}/api/kernels/${kernelId}/channels?session_id=${sessionId}`
         await new Promise<void>((resolve) => {
           const socket = this.createSocket(url, { [PROXY_TOKEN_HEADER]: info.token })
+          let finished = false
+          const finish = (message: string): void => {
+            if (finished) return
+            finished = true
+            clearTimeout(openTimeout)
+            signal.removeEventListener('abort', stop)
+            if (!signal.aborted) {
+              drops += 1
+              onEvent?.(message, 'closed')
+            }
+            resolve()
+          }
           const stop = (): void => {
+            finish('keepalive websocket timed out while connecting')
             try { socket.close() } catch { /* already closed */ }
           }
+          const openTimeout = setTimeout(stop, this.timeouts.socketOpenMs)
           signal.addEventListener('abort', stop, { once: true })
           socket.addEventListener('open', () => {
+            if (finished) return
+            clearTimeout(openTimeout)
             connects += 1
             onEvent?.(`keepalive websocket connected (#${connects})`, 'connected')
           })
           socket.addEventListener('close', (event) => {
-            signal.removeEventListener('abort', stop)
-            if (!signal.aborted) {
-              drops += 1
-              onEvent?.(`keepalive websocket closed (code ${String(event.code ?? 'unknown')}${event.reason ? `: ${event.reason}` : ''})`, 'closed')
-            }
-            resolve()
+            finish(`keepalive websocket closed (code ${String(event.code ?? 'unknown')}${event.reason ? `: ${event.reason}` : ''})`)
           })
         })
       } catch (error) {
@@ -438,6 +450,7 @@ export class JupyterRuntimeClient {
       options?.signal?.addEventListener('abort', handleAbort, { once: true })
 
       socket.addEventListener('open', () => {
+        if (settled) return
         clearTimeout(openTimeout)
         hooks.onOpen?.()
         socket.send(buildExecuteRequest(code, msgId, sessionId))

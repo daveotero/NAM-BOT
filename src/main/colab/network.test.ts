@@ -142,15 +142,52 @@ describe('time limits on Colab network calls', () => {
 
   it('fails a cell whose kernel connection never opens, instead of waiting for ever', async () => {
     let closed = false
+    let lateOpen = (): void => undefined
+    const send = vi.fn()
     const neverOpens: HeaderWebSocket = {
       readyState: 0,
-      send: (): void => undefined,
+      send,
       close: (): void => { closed = true },
-      addEventListener: (): void => undefined
+      addEventListener: (type, listener): void => {
+        if (type === 'open') lateOpen = (): void => listener({})
+      }
     }
     const client = createClient(() => neverOpens)
     expect(await timeoutOf(client.execute('kernel-1', 'print(1)', {}))).toBe(SHORT.socketOpenMs)
     expect(closed).toBe(true)
+    lateOpen()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('retries a stalled keepalive and only times out the opening handshake', async () => {
+    vi.useFakeTimers()
+    const controller = new AbortController()
+    try {
+      const close = vi.fn()
+      const opens: Array<() => void> = []
+      const client = createClient((): HeaderWebSocket => ({
+        readyState: 0,
+        send: vi.fn(),
+        close,
+        addEventListener: (type, listener): void => {
+          if (type === 'open') opens.push((): void => listener({}))
+        }
+      }))
+      const holding = client.holdConnection('kernel-1', controller.signal)
+      await vi.advanceTimersByTimeAsync(SHORT.socketOpenMs + 5_000)
+      expect(close).toHaveBeenCalledOnce()
+      expect(opens).toHaveLength(2)
+      opens[0]()
+      opens[1]()
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(close).toHaveBeenCalledOnce()
+      controller.abort()
+      expect(await holding).toEqual({ connects: 1, drops: 1 })
+      expect(close).toHaveBeenCalledTimes(2)
+    } finally {
+      controller.abort()
+      vi.useRealTimers()
+    }
   })
 
   it('keeps control calls short and transfers generous by default', () => {

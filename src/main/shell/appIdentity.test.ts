@@ -69,7 +69,7 @@ describe('application identity', () => {
 
   it('keeps a relaunch command of 255 characters and omits one Windows would silently drop', () => {
     // A quoted path of n characters makes a command of n + 2.
-    const details = (length: number) => getWindowsAppDetails({
+    const details = (length: number): ReturnType<typeof getWindowsAppDetails> => getWindowsAppDetails({
       isPackaged: true, executablePath: 'C'.repeat(length - 2), appPath: 'unused', iconPath: 'C:\\icon.ico'
     })
     expect(details(255).relaunchCommand).toHaveLength(255)

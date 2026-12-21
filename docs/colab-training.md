@@ -89,7 +89,7 @@ NAM-BOT retries slowly on purpose.
 
 **A dropped connection** only interrupts the link: training carries on, and NAM-BOT reconnects and catches up on the log. A connection that stalls counts the same: every request to Google or the GPU gives up after a set time (15 to 60 seconds for small ones, 5 minutes for a piece of an upload, 10 for a download), and stopping a job does not wait for a request that is still out.
 
-**If Google takes the GPU back**, NAM-BOT gets a new one by itself. It copies the training checkpoints to your computer every 5 minutes, and continues from the last one when there is one; otherwise it starts the training again. The job says which. If continuing from a checkpoint fails, it starts over. After **3 restarts** of one job, NAM-BOT gives up and the job fails.
+**If Google takes the GPU back**, NAM-BOT gets a new one by itself. It copies the training checkpoints to your computer after the first validation and then every 5 minutes. It continues from the last one when there is one; otherwise it starts the training again. The job says which. If continuing from a checkpoint fails, it starts over. After **3 restarts** of one job, NAM-BOT gives up and the job fails.
 
 **Long sessions:** NAM-BOT assumes a session lasts at most 12 hours, and 24 on Colab Pro+, the only plan Google states a longer limit for. It warns 30 minutes before, and gives a new job a fresh GPU when less than 90 minutes remain. Google may end a session sooner.
 
@@ -97,7 +97,7 @@ NAM-BOT retries slowly on purpose.
 
 ### Canceling a job
 
-Canceling, or **Discard & stop**, ends the training and does not download partial results. To keep a model, choose **Save & stop**. The GPU is then handled like after any job: kept for your set minutes on a paid plan, released after about 30 seconds otherwise.
+Canceling, or **Discard & stop**, ends the training and does not download partial results. Once a validated checkpoint reaches your computer, **Save Snapshot** saves a model and keeps training, and **Save & stop** saves a model and ends training. The GPU is then handled like after any job: kept for your set minutes on a paid plan, released after about 30 seconds otherwise.
 
 ## Verified against real Colab
 

@@ -72,6 +72,7 @@ import { TrainingStatisticsStore } from '../persistence/trainingStatisticsStore'
 import type { TrainingStatistics } from '../../shared/training-statistics'
 import { buildModelFilename, sanitizeFilenameStem } from '../../shared/model-filename'
 import { getColabService, getColabSettings } from '../persistence/colab-service-registry'
+import { COLAB_RESUME_DIR } from '../types/colab'
 import type {
   ColabJobHandlers,
   ColabJobRequest,
@@ -566,10 +567,9 @@ function snapshotTrainingArtifacts(outputRootDirectory: string): Map<string, str
 }
 
 function readPackedBestSubmodels(
-  outputRunDirectory: string,
+  metadataPath: string,
   artifactBaseline?: Map<string, string>
 ): JobPackedSubmodelCheckpointSummary[] {
-  const metadataPath = join(outputRunDirectory, 'packed_best.json')
   if (!existsSync(metadataPath)) {
     return []
   }
@@ -673,6 +673,7 @@ function buildCheckpointSummary(
   outputRunDirectory: string,
   startedAt: string | undefined,
   usesPackedA2: boolean,
+  isColab: boolean,
   artifactBaseline?: Map<string, string>,
   exportedModelPaths: string[] = []
 ): JobCheckpointSummary | null {
@@ -700,7 +701,16 @@ function buildCheckpointSummary(
   let bestCheckpointPath: string | null = null
   let modelFilePath: string | null = null
   let comparisonPlotPath: string | null = null
-  const packedSubmodels = readPackedBestSubmodels(outputRunDirectory, artifactBaseline)
+  const mirroredMetadata = isColab ? files.find((file: string): boolean => basename(file) === 'packed_best.json') : undefined
+  const packedSubmodels = readPackedBestSubmodels(mirroredMetadata ?? join(outputRunDirectory, 'packed_best.json'), artifactBaseline)
+  // On Colab, packed_best.json names the runtime's absolute paths. Only point at
+  // checkpoints that have actually arrived beside the local copy of the metadata.
+  for (const submodel of packedSubmodels) {
+    if (mirroredMetadata && submodel.checkpointPath && !files.includes(submodel.checkpointPath)) {
+      const local = join(dirname(mirroredMetadata), basename(submodel.checkpointPath))
+      submodel.checkpointPath = files.includes(local) ? local : null
+    }
+  }
   const primaryPackedSubmodel = usesPackedA2 ? selectPrimaryPackedSubmodel(packedSubmodels) : null
 
   for (const filePath of files) {
@@ -1507,7 +1517,8 @@ export class QueueManager extends EventEmitter {
     }
     const previousRunDirectory = runtime.resolvedRunDirectory
     // A Colab run has its own folder, so its trainer folder is found without comparing clocks.
-    const runDirectorySelection = getRuntimeTrainingTarget(runtime) === 'colab'
+    const isColab = getRuntimeTrainingTarget(runtime) === 'colab'
+    const runDirectorySelection = isColab
       ? selectMirroredRunDirectory(runtime.outputRootDir)
       : selectOutputRunDirectory(
         runtime.outputRootDir,
@@ -1543,7 +1554,13 @@ export class QueueManager extends EventEmitter {
       changed = true
     }
 
-    const artifactDirectory = runtime.resolvedRunDirectory
+    // During training only the workspace has checkpoints. Never publish logs or final
+    // models there: Colab removes this temporary tree after downloading the results.
+    const mirrored = isColab && runtime.status === 'running'
+      && !runtime.resolvedRunDirectory && runtime.workspaceDirectory
+      ? selectMirroredRunDirectory(join(runtime.workspaceDirectory, COLAB_RESUME_DIR, 'outputs')).detectedRunDirectory
+      : null
+    const artifactDirectory = runtime.resolvedRunDirectory ?? mirrored
     const previousSummary = runtime.checkpointSummary
     const preset = runtime.frozenPreset
     const nextSummary = artifactDirectory
@@ -1551,6 +1568,7 @@ export class QueueManager extends EventEmitter {
         artifactDirectory,
         runtime.startedAt,
         preset ? isA2TrainingPreset(preset) : false,
+        isColab,
         this.artifactBaselines.get(runtime.jobId),
         runtime.modelExports?.map((entry) => entry.path)
       ) ?? undefined
@@ -1559,7 +1577,7 @@ export class QueueManager extends EventEmitter {
     if (!checkpointSummariesEqual(previousSummary, nextSummary)) {
       runtime.checkpointSummary = nextSummary
       if (nextSummary?.latestCheckpointEpoch != null) {
-        const completedEpochs = nextSummary.latestCheckpointEpoch + 1
+        const completedEpochs = Math.max(mirrored ? runtime.currentEpoch ?? 0 : 0, nextSummary.latestCheckpointEpoch + 1)
         runtime.currentEpoch = runtime.plannedEpochs == null
           ? completedEpochs
           : Math.min(runtime.plannedEpochs, completedEpochs)
@@ -2966,15 +2984,15 @@ export class QueueManager extends EventEmitter {
     }
   }
 
-  /** The trainer was started from scratch again: what the first attempt showed no longer applies. */
-  private resetColabRunProgress(runtime: JobRuntimeState, restartClock: boolean): void {
-    runtime.esrHistory = []
-    runtime.currentEpoch = 0
+  /** Drop everything after the checkpoint that the replacement trainer restores. */
+  private resetColabRunProgress(runtime: JobRuntimeState, restartClock: boolean, keptEpochs: number = 0): void {
+    runtime.esrHistory = (runtime.esrHistory ?? []).filter(({ epoch }: { epoch: number }): boolean => epoch <= keptEpochs)
+    runtime.currentEpoch = keptEpochs
     runtime.convergence = undefined
     runtime.checkpointSummary = undefined
     runtime.finishedEarly = false
     runtime.terminalProgress = {
-      currentEpoch: 0,
+      currentEpoch: keptEpochs,
       totalEpochs: runtime.plannedEpochs ?? null,
       currentBatch: null,
       totalBatches: null,
@@ -2989,7 +3007,7 @@ export class QueueManager extends EventEmitter {
       } catch (error) {
         log.warn('Could not clear the earlier convergence status:', error)
       }
-      this.colabEsrHistoryReader = new EsrHistoryReader(join(runtime.workspaceDirectory, TRAINING_METRICS_FILENAME))
+      this.colabEsrHistoryReader = null
     }
   }
 
@@ -3270,6 +3288,8 @@ export class QueueManager extends EventEmitter {
                 : `Training started on a Colab ${info.runtime.gpu} GPU.`,
             { persistToTerminalLog: true }
           )
+          // The engine has now rewritten the history file to match the restored checkpoint.
+          this.colabEsrHistoryReader ??= new EsrHistoryReader(join(workspaceDir, TRAINING_METRICS_FILENAME))
           this.startColabOutputPolling(runtime)
           this.emitProcessJobUpdate(runtime)
         }),
@@ -3283,7 +3303,8 @@ export class QueueManager extends EventEmitter {
           if (runtime.colab) runtime.colab.restartCount = restart.restartCount
           this.appendUserMessage(runtime, restart.message, { persistToTerminalLog: true })
           this.clearColabTrainerReady(runtime)
-          if (!restart.resumedFromCheckpoint) this.resetColabRunProgress(runtime, false)
+          this.stopColabOutputPolling()
+          this.resetColabRunProgress(runtime, false, restart.resumedFromEpoch)
           this.emitProcessJobUpdate(runtime)
         })
       }

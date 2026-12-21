@@ -5,13 +5,14 @@
 // when it is no longer needed. It deletes only runtimes it created itself and never runs
 // anything on a runtime except the real setup and training cells.
 import { createHash } from 'crypto'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import { appendFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { StringDecoder } from 'string_decoder'
 import { normalizeStoppingPolicyForTraining } from '../../shared/convergence'
 import { buildTrainingMetricsScript, TRAINING_METRICS_FILENAME } from '../backend/training-metrics-script'
 import { resolveJobConfigs } from '../config/configBuilder'
 import {
+  COLAB_RESUME_DIR as RESUME_DIR,
   ColabAuthState,
   ColabDownloadedFile,
   ColabGpuOption,
@@ -196,7 +197,6 @@ type CreateAttempt =
   | { kind: 'retry' }
 
 const MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024
-const RESUME_DIR = 'colab-resume'
 const CONTROLS_DIR = 'training-controls'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1707,7 +1707,16 @@ export class ColabSessionEngine implements ColabTrainingService {
     }
     const stats = statSync(localPath)
     const name = basename(localPath).replace(/[^A-Za-z0-9._-]/g, '_')
-    const key = createHash('sha1').update(`${name}|${stats.size}|${Math.round(stats.mtimeMs)}`).digest('hex').slice(0, 16)
+    // Repeated sweeps often have the same filename, length and timestamp but different audio.
+    const hash = createHash('sha256')
+    if (stats.size <= 64 * 1024) {
+      hash.update(readFileSync(localPath))
+    } else {
+      for await (const chunk of createReadStream(localPath, { signal: job.signal })) {
+        hash.update(chunk)
+      }
+    }
+    const key = hash.digest('hex')
     const directory = `${REMOTE_ROOT}/data/${key}`
     const remotePath = `${directory}/${name}`
     const existing = await this.remote(job, session, () => session.transport.stat(remotePath))
@@ -1806,6 +1815,7 @@ export class ColabSessionEngine implements ColabTrainingService {
       await this.remote(job, session, () => transport.uploadText(paths.esr, kept))
       job.esrOffset = Buffer.byteLength(kept, 'utf8')
       job.epochsCompleted = resume.epochs
+      job.lastEsr = parseEsrTail(kept)?.esr ?? null
       job.usedResume = true
     } else {
       writeFileSync(localEsr, '', 'utf8')
@@ -1990,7 +2000,8 @@ export class ColabSessionEngine implements ColabTrainingService {
         const path = entry.path.replace(/^\/+/, '')
         if (entry.type === 'directory') {
           if (depth < 6) await walk(path, depth + 1)
-        } else if (basename(directory) === 'checkpoints' && path.startsWith(`${job.paths.workspace}/`)) {
+        } else if ((basename(directory) === 'checkpoints' || entry.name.endsWith('.ckpt') || entry.name === 'packed_best.json')
+          && path.startsWith(`${job.paths.workspace}/`)) {
           found.set(path.slice(job.paths.workspace.length + 1), path)
         }
       }
@@ -2085,6 +2096,7 @@ export class ColabSessionEngine implements ColabTrainingService {
     let lastExitCheck = 0
     let lastSidecar = started
     let lastCheckpoint = started
+    let firstValidationPending = true
     let lastKernelCheck = started
     let idleStrikes = 0
     let failures = 0
@@ -2123,10 +2135,16 @@ export class ColabSessionEngine implements ColabTrainingService {
             await this.syncSidecars(job, session, false)
           }
           const mirrorEvery = job.warnedLimit ? Math.min(this.timings.checkpointMirrorMs, 2 * 60_000) : this.timings.checkpointMirrorMs
-          if (now - lastCheckpoint >= mirrorEvery) {
+          // ESR can arrive before the trainer finishes saving the first best checkpoint.
+          // Retry on the sidecar cadence until a validated checkpoint is available.
+          const earlyMirror = firstValidationPending && job.epochsCompleted > 0
+            && now - lastCheckpoint >= this.timings.sidecarPollMs
+          if (earlyMirror || now - lastCheckpoint >= mirrorEvery) {
             lastCheckpoint = now
             try {
               await this.mirrorCheckpoints(job, session)
+              firstValidationPending = ![...job.mirrored].some((path: string): boolean =>
+                path.endsWith('.ckpt') && completedEpochsOfCheckpoint(basename(path)) === null)
             } catch (error) {
               // A failed copy costs nothing now: the previous copies stay, the next round tries
               // again, and a connection that is really down shows in the next read of the log.

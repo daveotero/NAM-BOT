@@ -2,6 +2,9 @@
 // Everything here is Electron-free so the renderer, preload, IPC and the queue can import it.
 import type { JobSpec, TrainingPresetFile } from './jobs'
 
+/** Workspace copy of the remote training tree, kept separate from published results. */
+export const COLAB_RESUME_DIR = 'colab-resume'
+
 // ---------------------------------------------------------------------------------------
 // Account and sign-in
 // ---------------------------------------------------------------------------------------
