@@ -77,6 +77,8 @@ export interface ColabRuntimeInfo {
 export interface ColabSessionStatus {
   /** A canceled creation has not yet been ruled out or confirmed released. */
   cleanupPending?: boolean
+  /** The queued owner of a request that can still allocate, even during shutdown. */
+  pendingAllocationJobId?: string
   phase: ColabSessionPhase
   jobId: string | null
   runtime: ColabRuntimeInfo | null
@@ -166,6 +168,8 @@ export interface ColabJobRequest {
   /** Bound at queue approval; check again after waiting for a previous session. */
   uploadSignedInAt?: string
   resumePending?: boolean
+  /** During the restart pause, only follow a surviving job. */
+  reattachOnly?: boolean
   /** A waiting job can gain or lose the local option without resetting its GPU wait. */
   mayUseLocalLane?: () => boolean
   jobId: string
@@ -252,7 +256,7 @@ export interface ColabJobHandlers {
  * - fallback-to-local: Colab gave no GPU within maxQueueWaitMinutes and fallbackToLocal is
  *   on. Nothing was trained; the queue should run the job locally.
  */
-export type ColabJobOutcome = 'completed' | 'failed' | 'canceled' | 'fallback-to-local'
+export type ColabJobOutcome = 'completed' | 'failed' | 'canceled' | 'fallback-to-local' | 'needs-approval' | 'needs-resume'
 
 export interface ColabDownloadedFile {
   remotePath: string

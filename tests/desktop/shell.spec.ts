@@ -1437,6 +1437,40 @@ async function captureLocationSizes(info: TestInfo, label: 'Training location', 
   await colabSize(1400, 950, 1)
 }
 
+test('Colab GPU options recover after offline startup, Retry and reconnect', async ({}, info) => {
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('colab:listGpuOptions')
+    ipcMain.handle('colab:listGpuOptions', () => { throw new Error('Offline') })
+  })
+  await page.getByText('Set up Colab').click()
+  await page.getByRole('button', { name: 'Sign in with Google', exact: true }).click()
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  await expect(retry).toBeVisible()
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('colab:listGpuOptions')
+    ipcMain.handle('colab:listGpuOptions', () => [
+      { id: 'auto', label: 'Automatic', eligible: false, computeUnitsPerHour: null },
+      { id: 'A100', label: 'A100', eligible: true, computeUnitsPerHour: 10 }
+    ])
+  })
+  await retry.click()
+  await expect(retry).toHaveCount(0)
+  const auto = page.locator('#colab-gpu option[value="auto"]')
+  await expect(auto).toBeDisabled()
+  await expect(auto).toHaveText('Automatic (unavailable)')
+  await expect(page.locator('#colab-gpu option[value="A100"]')).toBeEnabled()
+  for (const [width, height, zoom] of [[1400, 950, 1], [1000, 700, 1], [1000, 700, 1.5]]) {
+    await colabSize(width, height, zoom)
+    await page.getByText('Automatic needs an eligible', { exact: false }).scrollIntoViewIfNeeded()
+    await captureRenderer(info, `manual-gpu-${width}-${zoom}.png`)
+  }
+  await mockColabAccount()
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(auto).toBeEnabled()
+  await expect(page.locator('#colab-gpu option[value="L4"]')).toBeEnabled()
+  await expect(page.getByText('Automatic needs an eligible', { exact: false })).toHaveCount(0)
+})
+
 test('Colab settings synchronize with the live queue location and leave editors untouched', async ({}, info) => {
   await mockColabAccount()
   await colabSize(1400, 950, 1)

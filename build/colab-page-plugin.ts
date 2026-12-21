@@ -5,12 +5,12 @@ import type { Plugin } from 'vite'
 
 /** The one-shot browser response cannot depend on another request for CSS or fonts. */
 export function colabPagePlugin(): Plugin {
-  const id = 'virtual:colab-page-style'
+  const id = resolve('src/main/colab/colab-page-style.ts')
   return {
     name: 'colab-page-style',
-    resolveId(source: string): string | undefined { return source === id ? `\0${id}` : undefined },
+    enforce: 'pre',
     load(source: string): string | undefined {
-      if (source !== `\0${id}`) return undefined
+      if (resolve(source) !== id) return undefined
       const result = buildSync({
         entryPoints: [resolve('src/main/colab/sign-in.css')],
         bundle: true, write: false, minify: true, metafile: true,

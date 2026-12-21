@@ -28,6 +28,7 @@ vi.mock('../backend/adapter', () => ({
   runNamFull: runNamFullMock
 }))
 
+import { createHarness, removeTestFolders } from '../colab/testing/harness'
 import { getColabSettings, resetColabRegistry, setColabService, setColabSettings } from '../persistence/colab-service-registry'
 import { defaultSettings } from '../types'
 import {
@@ -229,6 +230,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetColabRegistry()
+  removeTestFolders()
   rmSync(mockPaths.userDataPath, { recursive: true, force: true })
 })
 
@@ -497,6 +499,71 @@ describe('live queue location', () => {
 describe('Both routing', () => {
   beforeEach(() => setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true, trainingLocation: 'both' }))
   const both = (id: string): JobSpec => buildJobSpec({ id, name: id, trainingTarget: 'both' })
+
+  it.each([true, false])('keeps a real pending allocation behind the restart barrier with releaseOnQuit=%s', async releaseOnQuit => {
+    const settings = { ...getColabSettings(), releaseOnQuit }
+    setColabSettings(settings)
+    const first = createHarness({ settings })
+    const { clock, world, stateStore, tokenStore } = first
+    setColabService(first.engine)
+    const auth = first.engine.getAuthState()
+    if (auth.status !== 'signed-in') throw new Error('Expected a fake sign-in')
+    world.createDelayMs = 2 * 60_000
+    const manager = createQueueManager()
+    manager.addToQueue(both('pending'), undefined, auth.account.signedInAt)
+    const running = manager.startQueue()
+    await clock.advance(5_000)
+    expect(world.createRequests).toHaveLength(1)
+    manager.shutdownSync('quit')
+    expect(savedQueue()[0]).toMatchObject({ awaitingColabRelease: true, trainingTarget: 'both' })
+    await clock.runUntil(first.engine.dispose())
+    await running
+    const second = createHarness({ clock, world, stateStore, tokenStore, settings })
+    setColabService(second.engine)
+    await second.engine.whenReady()
+    const restored = createQueueManager()
+    restored.setKnownNamVersion(defaultSettings, '0.13.0')
+    trainLocally()
+    await restored.resumeQueue()
+    await clock.advance(60_000)
+    expect(runNamFullMock).not.toHaveBeenCalled()
+    expect(world.deleted).toEqual([])
+    await clock.advance(2 * 60_000)
+    expect(world.deleted).toEqual([world.createRequests[0].name])
+    await vi.waitFor(() => expect(restored.getQueue()[0].status).toBe('succeeded'))
+    expect(runNamFullMock).toHaveBeenCalledOnce()
+    expect(world.uploads).toHaveLength(0)
+    await clock.runUntil(second.engine.dispose())
+  })
+
+  it('never publishes a concurrent Colab copy as a missing local model, including Windows case aliases', async () => {
+    const root = join(mockPaths.userDataPath, 'Captures')
+    const audioRoot = process.platform === 'win32' ? join(mockPaths.userDataPath, 'captures') : root
+    const manager = createQueueManager()
+    manager.setKnownNamVersion(defaultSettings, '0.13.0')
+    let exit = (): void => undefined
+    runNamFullMock.mockImplementation(async (_settings, _args, hooks) => {
+      hooks.onStarted(10)
+      exit = () => hooks.onExit(0)
+      return { cancel: vi.fn(), forceKill: vi.fn(async () => true), forceKillSync: vi.fn() }
+    })
+    service.onRun = run => trainOnColab(service, run)
+    manager.addManyToQueue(['a', 'b'].map(id => buildJobSpec({ id, name: 'Same capture', outputRootDir: root,
+      outputAudioPath: join(audioRoot, 'capture.wav'), copyFinalModelToOutputAudioFolder: true })), consent)
+    const running = manager.startQueue()
+    const [local, remote] = manager.getQueue()
+    await vi.waitFor(() => {
+      expect(local.status).toBe('running')
+      expect(remote.status).toBe('succeeded')
+    })
+    const copied = remote.publishedModelPath ?? ''
+    expect(dirname(copied)).toBe(audioRoot)
+    const model = readFileSync(copied, 'utf8')
+    exit()
+    await running
+    expect(local).toMatchObject({ status: 'failed', errorCategory: 'missing_model_artifact' })
+    expect(readFileSync(copied, 'utf8')).toBe(model)
+  })
 
   it.each([
     { copy: false, cloudFirst: true }, { copy: false, cloudFirst: false },
@@ -829,6 +896,23 @@ describe('waiting for a Colab GPU', () => {
 })
 
 describe('falling back to local training', () => {
+  it('preserves a waiting fallback across restart and drops even a matching sign-in approval', async () => {
+    const manager = createQueueManager()
+    const job = manager.addToQueue(buildJobSpec(), undefined, consent)
+    const fallback = { at: consent, reason: 'Capacity timeout' }
+    writeFileSync(queuePath(), JSON.stringify([{ ...job, trainingTarget: 'local', colab: { fallback } }]))
+    const restored = createQueueManager()
+    expect(savedQueue()[0]).toMatchObject({ trainingTarget: 'local', colab: { fallback } })
+    expect(savedQueue()[0].uploadSignedInAt).toBeUndefined()
+    expect(() => restored.changeTrainingLocation({ previous: 'colab', location: 'colab', approvedJobIds: [], signedInAt: consent })).toThrow('queue changed')
+    restored.setKnownNamVersion(defaultSettings, '0.13.0')
+    trainLocally()
+    await restored.resumeQueue()
+    await vi.waitFor(() => expect(restored.getQueue()[0].status).toBe('succeeded'))
+    expect(service.runs).toHaveLength(0)
+    expect(restored.getQueue()[0].colab?.fallback).toEqual(fallback)
+  })
+
   it('trains the job locally when Colab gives no GPU in time, and the record says so', async () => {
     setColabSettings({ ...DEFAULT_COLAB_SETTINGS, trainingLocation: 'colab', enabled: true, maxQueueWaitMinutes: 30, fallbackToLocal: true })
     const manager = createQueueManager()
@@ -1229,6 +1313,72 @@ describe('reconnecting by itself after a restart', () => {
     }
     return crashed.getQueue()[0]
   }
+
+  it.each([true, false])('requires approval for a missing runtime after a sign-in change (legacy=%s)', async legacy => {
+    service.auth = { status: 'signed-in', account: { email: 'owner@example.test', tier: 'pro', signedInAt: consent } }
+    await crashWhileTraining(false)
+    const [job] = savedQueue()
+    if (legacy) {
+      delete job.remoteAccount
+      delete job.uploadSignedInAt
+      writeFileSync(queuePath(), JSON.stringify([job]))
+    }
+    setColabSettings({ ...getColabSettings(), trainingLocation: 'local' })
+    const next = new FakeColabService()
+    next.auth = { status: 'signed-in', account: { email: legacy ? 'other@example.test' : 'owner@example.test', tier: 'pro', signedInAt: 'new' } }
+    setColabService(next)
+    const restored = createQueueManager()
+    await restored.resumeQueue()
+    expect(next.runs).toHaveLength(0)
+    expect(runNamFullMock).not.toHaveBeenCalled()
+    const change = { previous: 'local', location: 'both', signedInAt: 'new' } as const
+    expect(() => restored.changeTrainingLocation({ ...change, approvedJobIds: [] })).toThrow('queue changed')
+    next.onRun = run => trainOnColab(next, run)
+    restored.changeTrainingLocation({ ...change, approvedJobIds: [job.jobId] })
+    await vi.waitFor(() => expect(restored.getQueue()[0].status).toBe('succeeded'))
+    expect(next.runs[0].request).toMatchObject({ uploadSignedInAt: 'new', resumePending: true })
+    expect(runNamFullMock).not.toHaveBeenCalled()
+  })
+
+  it('reconnects by account without minting upload consent if the surviving kernel disappears', async () => {
+    service.auth = { status: 'signed-in', account: { email: 'owner@example.test', tier: 'pro', signedInAt: consent } }
+    await crashWhileTraining(false)
+    const next = new FakeColabService()
+    next.getResumableJobs = async () => ['colab-job']
+    next.auth = { status: 'signed-in', account: { email: 'owner@example.test', tier: 'pro', signedInAt: 'new' } }
+    next.onRun = run => run.settle(colabResult('needs-approval'))
+    setColabService(next)
+    const restored = createQueueManager()
+    expect(await restored.reattachInterruptedColabJobs()).toEqual(['colab-job'])
+    await vi.waitFor(() => expect(restored.isQueueProcessing()).toBe(false))
+    expect(next.runs[0].request.uploadSignedInAt).toBe(consent)
+    expect(savedQueue()[0]).toMatchObject({ status: 'queued', colab: { resumePending: true } })
+    expect(savedQueue()[0].uploadSignedInAt).toBeUndefined()
+    await restored.resumeQueue()
+    expect(next.runs).toHaveLength(1)
+  })
+
+  it('keeps the restart pause if the original runtime disappears during verification', async () => {
+    await crashWhileTraining(false)
+    const next = new FakeColabService()
+    next.getResumableJobs = async () => ['colab-job']
+    next.onRun = run => {
+      next.emitStatus({ jobId: run.request.jobId, phase: 'starting-runtime' })
+      run.settle(colabResult('needs-resume'))
+    }
+    setColabService(next)
+    const restored = createQueueManager()
+    await restored.reattachInterruptedColabJobs()
+    await vi.waitFor(() => expect(restored.isQueueProcessing()).toBe(false))
+    expect(next.runs).toHaveLength(1)
+    expect(next.runs[0].request.reattachOnly).toBe(true)
+    expect(restored.getControlState().pauseReason).toBe('restart')
+    expect(savedQueue()[0]).toMatchObject({ status: 'queued', uploadSignedInAt: consent, colab: { resumePending: true } })
+    next.onRun = run => trainOnColab(next, run)
+    await restored.resumeQueue()
+    await vi.waitFor(() => expect(restored.getQueue()[0].status).toBe('succeeded'))
+    expect(next.runs[1].request.reattachOnly).toBe(false)
+  })
 
   it('reconnects to a run that is still alive on Colab without Resume Queue, and starts nothing else', async () => {
     const before = await crashWhileTraining(true)

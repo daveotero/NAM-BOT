@@ -17,6 +17,64 @@ function createTimes(harness: Harness): number[] {
 }
 
 describe('running a job', () => {
+  it.each(['preference', 'eligibility'])('uses current GPU %s when a capacity wait ends', async change => {
+    const h = createHarness()
+    h.world.paidAccount()
+    h.world.refuse(QUOTA_REFUSAL, 1)
+    const run = h.start('job')
+    await h.clock.advance(MINUTE)
+    expect(h.engine.getStatus().phase).toBe('waiting-for-capacity')
+    if (change === 'preference') h.engine.updateSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true, preferredGpu: 'T4' })
+    else h.world.specs = h.world.specs.filter(spec => spec.key.accelerator !== 'L4')
+    expect((await h.clock.runUntil(run.promise)).gpu).toBe('T4')
+    expect(h.world.createRequests.map(request => request.accelerator)).toEqual(['L4', 'T4'])
+    expect(createTimes(h)).toEqual([0, 15 * MINUTE])
+  })
+
+  it('reports an offline GPU list, then recovers with only a manual GPU eligible', async () => {
+    const h = createHarness()
+    await h.engine.whenReady()
+    h.world.offline = true
+    await expect(h.engine.listGpuOptions()).rejects.toThrow('connection')
+    h.world.offline = false
+    h.world.paidAccount()
+    h.world.specs = h.world.specs.filter(spec => spec.key.accelerator === 'A100')
+    await expect(h.engine.listGpuOptions()).resolves.toMatchObject([{ id: 'auto', eligible: false }, { id: 'A100', eligible: true }])
+  })
+
+  it('keeps the local option while verifying a reclaimed warm GPU', async () => {
+    const h = createHarness()
+    await h.clock.runUntil(h.start('previous').promise)
+    h.world.reclaim()
+    h.world.refuse(QUOTA_REFUSAL)
+    const local = new AbortController()
+    let assigned = false
+    h.engine.onStatus(status => {
+      if (status.jobId === 'next' && (status.phase === 'starting-runtime' || status.runtime)) assigned = true
+    })
+    const next = h.start('next', { localReady: local.signal, mayUseLocalLane: () => !assigned })
+    await h.clock.advance(MINUTE)
+    expect(h.engine.getStatus().phase).toBe('waiting-for-capacity')
+    expect(h.statuses.some(status => status.jobId === 'next' && status.message.includes('previous job'))).toBe(true)
+    expect(assigned).toBe(false)
+    local.abort()
+    expect((await h.clock.runUntil(next.promise)).outcome).toBe('fallback-to-local')
+    expect(h.world.createdCount()).toBe(1)
+  })
+
+  it('hands off while a warm runtime probe is offline without pinning the job', async () => {
+    const h = createHarness()
+    await h.clock.runUntil(h.start('previous').promise)
+    const local = new AbortController()
+    h.world.offline = true
+    const next = h.start('next', { localReady: local.signal, mayUseLocalLane: () => true })
+    await h.clock.advance(5_000)
+    expect(h.engine.getStatus()).toMatchObject({ jobId: 'next', phase: 'requesting-runtime', runtime: null })
+    local.abort()
+    expect((await h.clock.runUntil(next.promise, 2_000)).outcome).toBe('fallback-to-local')
+    expect(h.world.createdCount()).toBe(1)
+  })
+
   it.each(['SUBSCRIPTION_TIER_FREE', 'unknown', 'SUBSCRIPTION_TIER_PRO'])('uses eligible L4 on %s and reuses the healthy GPU', async tier => {
     const harness = createHarness()
     harness.world.paidAccount()
@@ -869,7 +927,15 @@ describe('session length', () => {
 })
 
 describe('app restart', () => {
-  it('re-attaches to the running training by its saved ids and continues the output', async () => {
+  it.each([undefined, 'old-login'])('does not create or upload when an interrupted run is gone and approval is %s', async uploadSignedInAt => {
+    const h = createHarness()
+    const run = h.start('old', { resumePending: true, uploadSignedInAt })
+    expect((await h.clock.runUntil(run.promise)).outcome).toBe('needs-approval')
+    expect(h.world.createRequests).toHaveLength(0)
+    expect(h.world.uploads).toHaveLength(0)
+  })
+
+  it.each(['alive', 'lost', 'paused', 'legacy'])('only follows an existing run during startup recovery: %s', async scenario => {
     const clock = new FakeClock()
     const world = new FakeColab(clock)
     world.totalEpochs = 60
@@ -889,11 +955,23 @@ describe('app restart', () => {
     await clock.advance(2 * MINUTE)
     const second = createHarness({ clock, world, stateStore, tokenStore, root: first.root, settings: { releaseOnQuit: false } })
     expect(await second.engine.getResumableJobs()).toEqual(['job-1'])
-    const again = second.start('job-1')
+    const uploads = [...world.uploads]
+    const vanished = scenario === 'lost' || scenario === 'paused'
+    if (vanished) world.reclaim()
+    const uploadSignedInAt = scenario === 'paused' ? tokenStore.tokens?.obtainedAt
+      : scenario === 'legacy' ? undefined : 'previous-sign-in'
+    const again = second.start('job-1', { resumePending: true, reattachOnly: true, uploadSignedInAt })
     const result = await clock.runUntil(again.promise)
 
+    if (vanished) {
+      expect(result.outcome).toBe(scenario === 'paused' ? 'needs-resume' : 'needs-approval')
+      expect(world.createRequests).toHaveLength(1)
+      expect(world.uploads).toEqual(uploads)
+      return
+    }
     expect(result.outcome).toBe('completed')
     expect(again.recorder.started).toEqual([{ resumed: true, gpu: 'T4' }])
+    expect(world.uploads).toEqual(uploads)
     expect(world.createdCount()).toBe(1)
     expect(world.cells.filter((cell) => cell.kind === 'training')).toHaveLength(1)
     expect(run.recorder.terminal + again.recorder.terminal).toBe(expectedTrainerLog(60))
@@ -981,6 +1059,32 @@ describe('app restart', () => {
 })
 
 describe('canceling', () => {
+  it('passes cancellation into the transfer and discards late progress on a retained GPU', async () => {
+    const clock = new FakeClock()
+    const world = new FakeColab(clock)
+    const transport = world.createTransport
+    let late = (): void => undefined
+    let signal: AbortSignal | undefined
+    Object.assign(world, { createTransport: (runtime: Parameters<typeof transport>[0]): ReturnType<typeof transport> => ({
+      ...transport(runtime),
+      uploadFile: async (_local, _remote, progress, abort) => {
+        signal = abort
+        return new Promise<void>(resolve => { late = () => { progress?.(1, 1); resolve() } })
+      }
+    }) })
+    const h = createHarness({ clock, world, settings: { releaseOnQuit: false } })
+    const run = h.start('cancel')
+    await clock.advance(30_000)
+    expect(signal?.aborted).toBe(false)
+    await clock.runUntil(h.engine.cancelJob('cancel'))
+    expect((await run.promise).outcome).toBe('canceled')
+    expect(signal?.aborted).toBe(true)
+    const before = h.engine.getStatus()
+    late()
+    await clock.flush()
+    expect(h.engine.getStatus()).toEqual(before)
+  })
+
   it.each(['colab', 'both'] as const)('cancels a %s attempt behind slow cleanup before it can upload', async trainingTarget => {
     const harness = createHarness()
     const { clock, engine, world } = harness
@@ -1083,7 +1187,7 @@ describe('canceling', () => {
     const stateStore = new MemoryStateStore(JSON.stringify(state))
     const second = createHarness({ clock, world, stateStore })
     await second.engine.whenReady()
-    expect(parseState(stateStore.serialized).pendingCreate).toEqual(state.pendingCreate)
+    expect(parseState(stateStore.serialized).pendingCreate).toMatchObject({ ...state.pendingCreate, firstMissingAt: clock.now() })
     const remove = world.api.deleteRuntime
     world.api.deleteRuntime = async () => undefined
     await clock.advance(MINUTE)
@@ -1134,9 +1238,50 @@ describe('canceling', () => {
     expect(parseState(stateStore.serialized).knownRuntimes).toEqual([])
   })
 
-  it('retires a definitively refused operation without deleting any runtime', async () => {
+  it('unblocks an indeterminate missing create only after repeated misses and tracks its ID across restart', async () => {
+    const h = createHarness()
+    const { clock, world, stateStore } = h
+    const create = world.api.createRuntimeAndWait
+    world.api.createRuntimeAndWait = async (_spec, options) => {
+      options?.beforeSubmit?.()
+      throw new TypeError('fetch failed')
+    }
+    expect((await clock.runUntil(h.start('lost').promise)).outcome).toBe('failed')
+    const pending = parseState(stateStore.serialized).pendingCreate
+    if (!pending) throw new Error('Missing allocation record')
+    await clock.advance(14 * MINUTE)
+    expect(h.engine.getStatus().cleanupPending).toBe(true)
+    await clock.advance(5 * MINUTE)
+    expect(parseState(stateStore.serialized).lateCreates).toMatchObject([{ name: pending.name }])
+    expect(h.engine.getStatus().cleanupPending).toBeFalsy()
+    await clock.runUntil(h.engine.dispose())
+    world.api.createRuntimeAndWait = create
+    world.addForeignRuntime(pending.name)
+    world.addForeignRuntime('runtimes/elsewhere')
+    const second = createHarness({ clock, world, stateStore })
+    await second.engine.whenReady()
+    expect(world.deleted).toEqual([pending.name])
+    expect((await clock.runUntil(second.start('next').promise)).outcome).toBe('completed')
+    expect(world.createdCount()).toBe(1)
+  })
+
+  it('does not leave a pending allocation if stopped before the POST', async () => {
+    const h = createHarness()
+    h.world.api.createRuntimeAndWait = async () => { throw new Error('Token unavailable before submission') }
+    expect((await h.clock.runUntil(h.start('before-post').promise)).outcome).toBe('failed')
+    expect(parseState(h.stateStore.serialized).pendingCreate).toBeNull()
+    expect(h.engine.getStatus().cleanupPending).toBeFalsy()
+  })
+
+  it.each([
+    { code: 9, message: 'No capacity', kind: 'capacity' },
+    { code: 9, message: 'Quota exhausted', kind: 'quota' },
+    { code: 8, message: 'Rate limit', kind: 'rate-limit' },
+    { code: 9, message: 'DENYLISTED', kind: 'blocked' }
+  ])('remembers a late $kind refusal across restart', async ({ code, message, kind }) => {
     const harness = createHarness()
     const { clock, world, engine, stateStore } = harness
+    const create = world.api.createRuntimeAndWait
     world.api.createRuntimeAndWait = async (_spec, options) => {
       const pending = { name: 'operations/request', done: false, response: null, error: null }
       options?.onOperation?.(pending)
@@ -1148,12 +1293,27 @@ describe('canceling', () => {
     await engine.cancelJob('refused')
     expect((await run.promise).outcome).toBe('canceled')
     world.operations.set('operations/request', {
-      name: 'operations/request', done: true, response: null, error: { code: 9, message: 'No capacity', details: [] }
+      name: 'operations/request', done: true, response: null, error: { code, message, details: [] }
     })
-    await clock.advance(MINUTE)
+    // Simulate the app restarting before Google returns the late refusal.
+    const snapshot = new MemoryStateStore(stateStore.serialized)
+    await clock.runUntil(engine.dispose())
+    world.api.createRuntimeAndWait = create
+    const second = createHarness({ clock, world, stateStore: snapshot })
+    await second.engine.whenReady()
     expect(world.deleted).toEqual([])
-    expect(parseState(stateStore.serialized).pendingCreate).toBeNull()
-    expect(clock.pendingTimers()).toBe(0)
+    expect(parseState(snapshot.serialized).pendingCreate).toBeNull()
+    const next = second.start('next')
+    await clock.advance(14 * MINUTE)
+    expect(world.createRequests).toHaveLength(0)
+    if (kind === 'blocked') {
+      expect((await clock.runUntil(next.promise)).message).toContain('blocked')
+      expect(world.createRequests).toHaveLength(0)
+    } else {
+      expect(parseState(snapshot.serialized).refusal?.kind).toBe(kind)
+      expect((await clock.runUntil(next.promise)).outcome).toBe('completed')
+      expect(world.createdCount()).toBe(1)
+    }
   })
 
   it('while waiting in line: stops waiting and creates nothing', async () => {

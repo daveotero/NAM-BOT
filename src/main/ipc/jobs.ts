@@ -92,7 +92,7 @@ async function openJobArtifactPath(targetPath: string): Promise<void> {
 }
 
 function cloneJobSpec(job: JobSpec): JobSpec {
-  return JSON.parse(JSON.stringify(job)) as JobSpec
+  return normalizeJobSpec(job)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

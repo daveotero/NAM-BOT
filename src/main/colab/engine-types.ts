@@ -76,7 +76,7 @@ export interface RuntimeTransport {
   waitForServer(timeoutMs?: number): Promise<void>
   makeDirectories(path: string): Promise<void>
   uploadText(remotePath: string, text: string): Promise<void>
-  uploadFile(localPath: string, remotePath: string, onProgress?: (sentBytes: number, totalBytes: number) => void): Promise<void>
+  uploadFile(localPath: string, remotePath: string, onProgress?: (sentBytes: number, totalBytes: number) => void, signal?: AbortSignal): Promise<void>
   stat(remotePath: string): Promise<ContentsEntry | null>
   listDirectory(remotePath: string): Promise<ContentsEntry[]>
   downloadFile(remotePath: string, localPath: string): Promise<number>

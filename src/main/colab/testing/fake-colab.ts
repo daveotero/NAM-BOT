@@ -323,6 +323,7 @@ export class FakeColab {
     },
     createRuntimeAndWait: async (spec, options): Promise<ColabRuntime> => {
       await this.apiGuard()
+      options?.beforeSubmit?.()
       const name = `runtimes/${options?.runtimeId ?? `fake-${this.runtimes.size + 1}`}`
       const request = { at: this.clock.now(), accelerator: spec.accelerator, name, created: false }
       this.createRequests.push(request)
@@ -505,7 +506,8 @@ export class FakeColab {
         runtime.files.set(remotePath, Buffer.from(text, 'utf8'))
         this.uploads.push(remotePath)
       },
-      uploadFile: async (localPath, remotePath, onProgress): Promise<void> => {
+      uploadFile: async (localPath, remotePath, onProgress, signal): Promise<void> => {
+        signal?.throwIfAborted()
         guard(`Uploading ${remotePath}`)
         const bytes = readFileSync(localPath)
         runtime.files.set(remotePath, bytes)

@@ -66,7 +66,8 @@ export function createColabStore(getApi: () => ColabRendererApi | null): ColabSt
       const previous = get().authState
       set({ authState })
       if (authState.status === 'signed-in') {
-        if (previous.status !== 'signed-in' || previous.account.tier !== authState.account.tier || get().gpuOptions.length === 0) {
+        if (previous.status !== 'signed-in' || previous.account.signedInAt !== authState.account.signedInAt ||
+          previous.account.tier !== authState.account.tier || get().gpuOptions.length === 0) {
           void get().loadGpuOptions()
         }
       } else if (authState.status === 'signed-out') {
@@ -233,7 +234,7 @@ export function createColabStore(getApi: () => ColabRendererApi | null): ColabSt
           const gpuOptions = await api.listGpuOptions()
           if (gpuRevision === revision) set({ gpuOptions })
         } catch (error) {
-          if (gpuRevision === revision) set({ gpuOptionsError: getErrorMessage(error) })
+          if (gpuRevision === revision) set({ gpuOptions: [], gpuOptionsError: getErrorMessage(error) })
         } finally {
           if (gpuRevision === revision) set({ isLoadingGpuOptions: false })
         }

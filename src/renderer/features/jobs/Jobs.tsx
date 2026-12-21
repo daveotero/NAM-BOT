@@ -977,7 +977,8 @@ export default function Jobs() {
     runtime.frozenPreset?.name ?? presets.find(preset => preset.id === runtime.frozenJob.presetId)?.name ?? '', runtime.jobName)
   const queuedJobs = queue.filter((runtime) => runtime.status === 'queued' || runtime.status === 'validating')
   const visualDrafts = drafts.filter(job => matchesJob(job, presets.find(preset => preset.id === job.presetId)?.name ?? '')).reverse()
-  const needsPermission = location !== 'local' && queuedJobs.some(job => canRouteTraining(job) &&
+  const needsPermission = queuedJobs.some(job => (job.colab?.resumePending ||
+    (location !== 'local' && canRouteTraining(job) && !job.colab?.fallback)) &&
     (!signedInAt || job.uploadSignedInAt !== signedInAt))
   const visualQueuedJobs = queuedJobs.filter(matchesRuntime).reverse()
   const trainingJobs = [...queue.filter((runtime) => isActiveRuntime(runtime.status))]
@@ -1096,8 +1097,8 @@ export default function Jobs() {
         {presetWarnings.map((warning) => <p role="status" key={warning} style={{ color: 'var(--neon-gold)' }}>{warning}</p>)}
         <ColabSessionPanel shownJobIds={[...trainingJobs, ...queuedJobs].map((runtime) => runtime.jobId)} />
         {needsPermission && <p role="status" className="property-hint">{signedInAt
-          ? 'Select the training location again to approve uploads for this Google sign-in.'
-          : 'Reconnect to approve Colab uploads, or choose This computer in Training location.'}</p>}
+          ? 'Choose Google Colab or Both in Training location to approve uploads for this sign-in.'
+          : 'Reconnect to Google to approve Colab uploads. Interrupted Colab runs need their original account.'}</p>}
         {queuedJobs.some(job => job.awaitingColabRelease) &&
           <p role="status" className="property-hint">Waiting for Google to confirm GPU release before reassigning the job.</p>}
         {(queueControl.pauseReason || (queuedJobs.length > 0 && trainingJobs.length === 0 && !queuedJobs.some((runtime) => getColabQueueState(runtime) !== null))) && (

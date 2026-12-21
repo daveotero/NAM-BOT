@@ -75,4 +75,4 @@ The section also shows your account and plan. Paid plans show estimated compute 
 | **Train on this computer instead** when the wait runs out or the account is blocked | Off; needs a maximum wait |
 | **Release the GPU when NAM-BOT closes** | On; off lets a job that is training carry on after closing. A GPU with nothing training on it is always given back |
 
-See [Train on Google Colab](colab-training.md#settings) for what each one does and what it can cost you.
+If the GPU list fails to load, select **Retry** or reopen Settings when connected. **Automatic** needs an eligible L4 or T4. A GPU change while waiting applies to the next allocation request. See [Train on Google Colab](colab-training.md#settings) for details and costs.

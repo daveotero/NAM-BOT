@@ -187,6 +187,7 @@ export class JupyterRuntimeClient {
   /** One request to the runtime's Jupyter server, answered in full within timeoutMs or failed. */
   private async fetchRuntime(path: string, timeoutMs: number, init?: RequestInit, attempt = 0): Promise<BufferedResponse> {
     const info = await this.connection.get(attempt > 0)
+    init?.signal?.throwIfAborted()
     const headers = new Headers(init?.headers)
     headers.set(PROXY_TOKEN_HEADER, info.token)
     const response = await fetchBuffered(`${info.url.replace(/\/$/, '')}/${path}`, { ...init, headers }, timeoutMs,
@@ -252,12 +253,14 @@ export class JupyterRuntimeClient {
     }), `Uploading ${remotePath}`)
   }
 
-  async uploadFile(localPath: string, remotePath: string, onProgress?: (sentBytes: number, totalBytes: number) => void): Promise<void> {
+  async uploadFile(localPath: string, remotePath: string, onProgress?: (sentBytes: number, totalBytes: number) => void, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
     const totalBytes = statSync(localPath).size
     const plan = planUploadChunks(totalBytes)
     const handle = openSync(localPath, 'r')
     try {
       for (const piece of plan) {
+        signal?.throwIfAborted()
         const buffer = Buffer.alloc(piece.end - piece.start)
         readSync(handle, buffer, 0, buffer.length, piece.start)
         const body: Record<string, unknown> = { type: 'file', format: 'base64', content: buffer.toString('base64') }
@@ -268,8 +271,9 @@ export class JupyterRuntimeClient {
         this.expectOk(await this.fetchRuntime(`api/contents/${encodeContentsPath(remotePath)}`, this.timeouts.uploadChunkMs, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
+          body: JSON.stringify(body), signal
         }), `Uploading ${remotePath}`)
+        signal?.throwIfAborted()
         onProgress?.(piece.end, totalBytes)
       }
     } finally {

@@ -1,4 +1,4 @@
-import { useState, type JSX } from 'react'
+import { useEffect, useState, type JSX } from 'react'
 
 import { TRAINING_LOCATION } from '../../../shared/training'
 import { DraftNumberInput } from '../../components/DraftInput'
@@ -45,6 +45,13 @@ export default function ColabSettingsSection(): JSX.Element {
   const signedIn = authState.status === 'signed-in'
   const signingIn = isSignInPending || authState.status === 'signing-in'
   const tier = signedIn ? authState.account.tier : null
+  useEffect(() => {
+    if (!signedIn) return
+    const refresh = (): void => { void loadGpuOptions() }
+    if (!useColabStore.getState().isLoadingGpuOptions) refresh()
+    window.addEventListener('online', refresh)
+    return () => window.removeEventListener('online', refresh)
+  }, [signedIn, loadGpuOptions])
 
   if (!available) {
     return <p className="ui-text-body">Google Colab training is not available in this build of NAM-BOT.</p>
@@ -139,7 +146,9 @@ export default function ColabSettingsSection(): JSX.Element {
               </p>}
               {isLoadingGpuOptions && <p className="property-hint">Asking Google which GPUs you can use...</p>}
               {isPreferredGpuUnavailable(gpuOptions, settings.preferredGpu) && (
-                <p className="property-hint">Your saved GPU is not available to this account, so NAM-BOT picks one automatically.</p>
+                <p className="property-hint">{isPreferredGpuUnavailable(gpuOptions, 'auto')
+                  ? 'Automatic needs an eligible L4 or T4. Choose an available GPU to train on Colab.'
+                  : 'Your saved GPU is not available to this account, so NAM-BOT picks one automatically.'}</p>
               )}
               {gpuOptionsError && (
                 <p role="alert" className="operation-error">

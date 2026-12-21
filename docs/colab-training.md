@@ -46,9 +46,13 @@ On a free plan, or when Google does not report your plan, NAM-BOT gives the GPU 
 
 On a paid plan, an idle GPU kept ready is expected to spend compute units. Set **Keep GPU ready** to 0 if you would rather not.
 
+If the GPU list fails to load, choose **Retry**. Settings also refreshes the list when you reconnect. When only manual GPUs are available, **Automatic** is unavailable. Check the rate before selecting a GPU. Changing the preference during a capacity wait affects the next request. NAM-BOT checks eligibility again after the wait and keeps using a healthy GPU already assigned.
+
 If giving a GPU back fails, for example because the connection dropped at that moment, the status says so and NAM-BOT tries again by itself: after 1 minute, then 2, then every 5, and again the next time it starts.
 
 Google can finish assigning a GPU after you cancel a request. NAM-BOT saves the runtime ID locally before asking for a GPU and checks for that specific runtime after cancellation or restart. While the outcome is unknown, it blocks new GPU requests. If you see **Colab GPU release is unconfirmed**, keep NAM-BOT open and signed in to the original account. Check **Runtime > Manage sessions** in Colab for a GPU that may still be using compute units. Cleanup cannot run while NAM-BOT is closed.
+
+If Google never returned an operation ID, the record expired, or a completed request produced no visible GPU, NAM-BOT checks for the exact runtime repeatedly. After at least 15 minutes of missing results and a successful session listing that also shows no matching GPU, the queue can proceed. NAM-BOT keeps the ID for another 24 hours to catch and release a late allocation. An operation still in progress continues to block reassignment. A late refusal still counts toward Google's wait time.
 
 ## Train a job on Colab
 
@@ -98,6 +102,8 @@ NAM-BOT retries slowly on purpose.
 **Long sessions:** NAM-BOT assumes a session lasts at most 12 hours, and 24 on Colab Pro+, the only plan Google states a longer limit for. It warns 30 minutes before, and gives a new job a fresh GPU when less than 90 minutes remain. Google may end a session sooner.
 
 **If NAM-BOT closes during a job:** with **Release the GPU when NAM-BOT closes** on (the default), quitting cancels the job. After a crash, or with that setting off, NAM-BOT reconnects by itself at the next start if the run is still alive. If Google cannot be reached at that moment, NAM-BOT keeps looking for its GPU and reconnects when it finds the run. If nothing has picked the training up within 5 minutes of finding it, NAM-BOT stops it; removing the waiting job from the queue stops it at once. A job you had already told to stop is stopped before NAM-BOT closes, whatever the setting. If Colab already took the GPU back, the job waits in the queue and **Resume Queue** trains it from the start. Colab takes back a GPU nobody is connected to, so reopen soon. See [restart recovery](jobs-system.md#train-on-google-colab).
+
+Reconnecting to an existing training run does not authorize a fresh upload. If your sign-in changed or an older run lacks permission, sign in to the original account and choose **Google Colab** or **Both** under **Training location** to approve restarting it. Resume the queue if it is paused.
 
 ### Canceling a job
 
@@ -163,7 +169,7 @@ Uploaded to the Colab machine assigned to your account:
 
 Downloaded to your computer: the model, checkpoints, plots, training log and metrics. While training, checkpoints are also copied to the job's workspace so a lost GPU does not cost the whole run.
 
-Your Google email address is read at sign-in to show which account is in use, and is stored with the encrypted sign-in on this computer. NAM-BOT's session notes keep a one-way fingerprint of it (not the address), so a wait Google imposed follows the account through signing out and in.
+Your Google email address is read at sign-in to show which account is in use, and is stored with the encrypted sign-in on this computer. NAM-BOT keeps a one-way fingerprint of the address in session and queue records to match account waits, pending GPU requests and interrupted runs to the original account. A separate sign-in timestamp records permission to upload.
 
 Not sent: your other files, your Google Drive, or NAM-BOT's settings and job list. Nothing goes to a NAM-BOT server; your computer talks to Google directly.
 

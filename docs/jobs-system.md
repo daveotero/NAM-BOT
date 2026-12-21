@@ -313,10 +313,11 @@ A Colab job is treated differently, because its trainer runs on Colab and can ou
 
 | What was happening when NAM-BOT closed | After the next start |
 | --- | --- |
-| The job was waiting for a Colab GPU | It is a waiting job again and starts over with **Resume Queue**. |
+| The job was waiting for a Colab GPU | **Resume Queue** uses the current location once any outstanding request has been reconciled. This applies with either release-on-quit setting. |
+| The job had already fallen back to local training and was waiting | It stays local after restart. Sending it back to Colab requires fresh upload approval. |
 | The job was training, and NAM-BOT crashed or Settings lets a training job carry on after quit, and the run is still alive on Colab | NAM-BOT reconnects to it by itself as soon as it has started and your Google sign-in is restored. You do not select Resume Queue. The run continues its log, chart, and elapsed time. |
 | The same, but Google cannot be reached when NAM-BOT starts | The job stays in Queue marked for reconnecting. NAM-BOT keeps looking for its GPU and reconnects by itself once it finds the run. |
-| The same, but Colab has taken the GPU back in the meantime | The job stays in Queue marked for reconnecting, and nothing starts by itself. **Resume Queue** trains it again from the start, and the job says so. |
+| The same, but Colab has taken the GPU back in the meantime | The job stays in Queue. If the sign-in changed or an older run has no upload permission, choose **Google Colab** or **Both** again and confirm before a fresh upload. **Resume Queue** restarts approved work. |
 | The job was training, and Settings releases the GPU on quit | The run is marked canceled: quitting stopped it. Use **Create Draft** to train it again. |
 | The GPU was assigned but training had not started yet (installing, uploading), and you quit | The run is marked canceled and the GPU was given back, whatever the quit setting: nothing was training yet. |
 | A stop had been requested | The run is marked canceled. |

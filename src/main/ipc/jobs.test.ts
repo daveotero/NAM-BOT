@@ -61,6 +61,19 @@ afterEach(() => {
 })
 
 describe('draft/queue IPC durability', () => {
+  it.each([false, true])('strips frozen legacy destinations on unqueue (all=%s)', async all => {
+    const frozenJob = { ...draftInput('Legacy'), id: 'legacy', trainingTarget: 'colab' }
+    writeFileSync(join(harness.root, 'queue.json'), JSON.stringify([{
+      jobId: 'legacy', jobName: 'Legacy', frozenJob, status: 'queued', pid: null, userMessages: []
+    }]))
+    await startIpc()
+    const restored = await invoke(all ? 'jobs:unqueueAll' : 'jobs:unqueue', 'legacy')
+    expect(JSON.stringify(restored)).not.toContain('trainingTarget')
+    expect(await invoke('jobs:listDrafts')).toMatchObject([{ id: 'legacy', name: 'Legacy' }])
+    expect(readFileSync(join(harness.root, 'drafts.json'), 'utf8')).not.toContain('trainingTarget')
+    expect(JSON.stringify(await invoke('jobs:listDrafts'))).not.toContain('trainingTarget')
+  })
+
   it('loads duplicate Preview 39 drafts without restoring a Colab destination or upload permission', async () => {
     const recipe = { ...draftInput('Same capture'), trainingTarget: 'colab', bothSignedInAt: 'old' }
     writeFileSync(join(harness.root, 'drafts.json'), JSON.stringify(['one', 'two'].map(id => ({ ...recipe, id }))))

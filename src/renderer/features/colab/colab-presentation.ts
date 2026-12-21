@@ -171,7 +171,8 @@ export interface ColabGpuChoice {
 
 /** The GPU select's options, including a saved choice that Google no longer offers. */
 export function buildGpuChoices(options: ColabGpuOption[], preferredGpu: string, tier: ColabTier): ColabGpuChoice[] {
-  const choices: ColabGpuChoice[] = [{ value: 'auto', label: 'Automatic (recommended)', disabled: false }]
+  const disabled = options.some(option => option.id === 'auto' && !option.eligible)
+  const choices: ColabGpuChoice[] = [{ value: 'auto', label: disabled ? 'Automatic (unavailable)' : 'Automatic (recommended)', disabled }]
   for (const option of options) {
     if (option.id === 'auto') continue
     choices.push({ value: option.id, label: formatGpuOptionLabel(option, tier), disabled: !option.eligible })
@@ -182,13 +183,11 @@ export function buildGpuChoices(options: ColabGpuOption[], preferredGpu: string,
   return choices
 }
 
-/** True when the saved GPU cannot be used and Automatic will be used in its place. */
+/** True when the saved GPU choice is unavailable to this sign-in. */
 export function isPreferredGpuUnavailable(options: ColabGpuOption[], preferredGpu: string): boolean {
-  if (preferredGpu === 'auto' || options.length === 0) {
-    return false
-  }
+  if (options.length === 0) return false
   const match = options.find((option) => option.id === preferredGpu)
-  return !match || !match.eligible
+  return match ? !match.eligible : preferredGpu !== 'auto'
 }
 
 export function getAccountLine(authState: ColabAuthState): string {

@@ -219,7 +219,7 @@ function observe(inner: JupyterRuntimeClient): RuntimeTransport {
     waitForServer: (timeoutMs) => inner.waitForServer(timeoutMs),
     makeDirectories: (path) => inner.makeDirectories(path),
     uploadText: (remotePath, text) => inner.uploadText(remotePath, text),
-    uploadFile: (localPath, remotePath, onProgress) => inner.uploadFile(localPath, remotePath, onProgress),
+    uploadFile: (localPath, remotePath, onProgress, signal) => inner.uploadFile(localPath, remotePath, onProgress, signal),
     stat: (remotePath) => inner.stat(remotePath),
     listDirectory: (remotePath) => inner.listDirectory(remotePath),
     downloadFile: async (remotePath, localPath) => {

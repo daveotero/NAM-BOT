@@ -320,6 +320,7 @@ export function canRouteTraining(runtime: JobRuntimeState): boolean {
 }
 
 export function needsUploadApproval(job: JobRuntimeState, previous: JobTrainingTarget, signedInAt?: string): boolean {
+  if (job.status === 'queued' && job.colab?.resumePending) return !signedInAt || job.uploadSignedInAt !== signedInAt
   return canRouteTraining(job) && (previous === 'local' || job.uploadSignedInAt !== signedInAt || Boolean(job.colab?.fallback))
 }
 

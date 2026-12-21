@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from 'crypto'
 import { createServer, IncomingMessage, Server, ServerResponse } from 'http'
 import { AddressInfo } from 'net'
-import signInStyle from 'virtual:colab-page-style'
+import signInStyle from './colab-page-style'
 import { fetchBuffered, OAUTH_REVOKE_TIMEOUT_MS, OAUTH_TOKEN_TIMEOUT_MS } from './network'
 
 export const COLAB_SCOPE = 'https://www.googleapis.com/auth/colaboratory'

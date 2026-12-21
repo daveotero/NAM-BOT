@@ -4,7 +4,7 @@ import { join } from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ColabApiClient } from './colab-api'
 import { classifyColabError } from './guidance'
-import { HeaderWebSocket, JupyterRuntimeClient, RuntimeConnectionProvider } from './jupyter-transport'
+import { HeaderWebSocket, JupyterRuntimeClient, RuntimeConnectionProvider, UPLOAD_CHUNK_BYTES } from './jupyter-transport'
 import { DEFAULT_TRANSPORT_TIMEOUTS, fetchBuffered, NetworkTimeoutError, TransportTimeouts, withTimeout } from './network'
 import { refreshAccessToken } from './oauth'
 
@@ -61,6 +61,24 @@ function createClient(socketFactory?: () => HeaderWebSocket): JupyterRuntimeClie
 }
 
 let folder: string | null = null
+
+it('aborts a multipart upload during the first PUT and ignores its late response', async () => {
+  folder = mkdtempSync(join(tmpdir(), 'nam-upload-'))
+  const local = join(folder, 'capture.wav')
+  writeFileSync(local, Buffer.alloc(UPLOAD_CHUNK_BYTES + 1))
+  const cancel = new AbortController()
+  const progress = vi.fn()
+  const put = vi.fn(async (_url: string, init: RequestInit): Promise<Response> => {
+    expect(init.method).toBe('PUT')
+    cancel.abort()
+    expect(init.signal?.aborted).toBe(true)
+    return new Response('{}')
+  })
+  vi.stubGlobal('fetch', put)
+  await expect(createClient().uploadFile(local, 'content/capture.wav', progress, cancel.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(put).toHaveBeenCalledOnce()
+  expect(progress).not.toHaveBeenCalled()
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()
