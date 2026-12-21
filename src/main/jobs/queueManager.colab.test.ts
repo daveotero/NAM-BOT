@@ -377,6 +377,34 @@ describe('waiting for a Colab GPU', () => {
     expect(existsSync(workspace)).toBe(false)
     expect(manager.getQueue().map((runtime) => [runtime.jobId, runtime.status])).toEqual([['second', 'succeeded']])
   })
+
+  it('unqueues a pending local version check and a Colab GPU request together', async () => {
+    const manager = createQueueManager()
+    let finishProbe: (version: string) => void = () => undefined
+    detectNamVersionMock.mockImplementation(() => new Promise<string>((resolve) => { finishProbe = resolve }))
+    service.onRun = (run: FakeRun): void => {
+      service.emitStatus({ phase: 'waiting-for-capacity', jobId: run.request.jobId, message: 'Waiting for a Colab GPU' })
+    }
+    manager.addManyToQueue([buildJobSpec({ id: 'local', trainingTarget: 'local' }), buildJobSpec()])
+
+    const running = manager.startQueue()
+    await vi.waitFor((): void => {
+      expect(detectNamVersionMock).toHaveBeenCalledTimes(1)
+      expect(manager.getQueue()[1].colab?.waitingForGpu).toBe(true)
+    })
+    const workspace = service.runs[0].request.workspaceDir
+    expect(existsSync(workspace)).toBe(true)
+    const drafts = manager.unqueueAll()
+    finishProbe('0.13.0')
+    await running
+
+    expect(drafts.map((job: JobSpec): string => job.id)).toEqual(['local', 'colab-job'])
+    expect(runNamFullMock).not.toHaveBeenCalled()
+    expect(service.cancelCalls).toEqual(['colab-job'])
+    expect(existsSync(workspace)).toBe(false)
+    expect(savedQueue()).toEqual([])
+    expect(manager.isQueueProcessing()).toBe(false)
+  })
 })
 
 describe('falling back to local training', () => {

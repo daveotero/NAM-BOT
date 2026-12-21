@@ -527,6 +527,56 @@ describe('QueueManager A2 diagnostics gate', () => {
     expect(queueManager.getQueue().every((runtime) => runtime.errorCategory !== 'a2_diagnostics_pending')).toBe(true)
   })
 
+  it.each([
+    ['unqueueJob', (manager: ReturnType<typeof createQueueManager>, jobId: string) => { manager.unqueueJob(jobId) }],
+    ['unqueueAll', (manager: ReturnType<typeof createQueueManager>) => { manager.unqueueAll() }],
+    ['removeQueueItem', (manager: ReturnType<typeof createQueueManager>, jobId: string) => { manager.removeQueueItem(jobId) }]
+  ])('never trains a job removed with %s while its NAM version is being read', async (_name, remove) => {
+    const queueManager = createQueueManager()
+    let finishProbe: (version: string | null) => void = () => undefined
+    detectNamVersionMock.mockImplementation(() => new Promise((resolve) => { finishProbe = resolve }))
+    const runtime = queueManager.addToQueue(buildJobSpec())
+    const updates: JobRuntimeState[] = []
+    queueManager.on('jobUpdated', (update: JobRuntimeState) => updates.push(update))
+
+    const running = queueManager.startQueue()
+    await vi.waitFor(() => expect(detectNamVersionMock).toHaveBeenCalledTimes(1))
+    expect(queueManager.getCurrentJob()?.status).toBe('queued')
+    remove(queueManager, runtime.jobId)
+    finishProbe('0.13.0')
+    await running
+
+    expect(runNamFullMock).not.toHaveBeenCalled()
+    expect(queueManager.getQueue()).toEqual([])
+    expect(updates).toEqual([])
+    expect(readdirSync(join(mockPaths.userDataPath, 'workspaces'))).toEqual([])
+    expect(queueManager.isQueueProcessing()).toBe(false)
+  })
+
+  it('moves on to the next job when the selected one is unqueued during its NAM version check', async () => {
+    const queueManager = createQueueManager()
+    let finishProbe: (version: string | null) => void = () => undefined
+    detectNamVersionMock.mockImplementation(() => new Promise((resolve) => { finishProbe = resolve }))
+    runNamFullMock.mockImplementation(async (_settings, _args, hooks) => {
+      hooks.onStarted(1234)
+      hooks.onExit(1)
+      return { cancel: vi.fn(), forceKill: vi.fn(async () => true), forceKillSync: vi.fn() }
+    })
+    const removed = queueManager.addToQueue(buildJobSpec())
+    const next = queueManager.addToQueue(buildJobSpec())
+
+    const running = queueManager.startQueue()
+    await vi.waitFor(() => expect(detectNamVersionMock).toHaveBeenCalledTimes(1))
+    expect(queueManager.unqueueJob(removed.jobId)).not.toBeNull()
+    finishProbe('0.13.0')
+    await running
+
+    // The version found by the abandoned probe is reused for the next job.
+    expect(detectNamVersionMock).toHaveBeenCalledTimes(1)
+    expect(runNamFullMock).toHaveBeenCalledTimes(1)
+    expect(queueManager.getQueue().map((runtime) => runtime.jobId)).toEqual([next.jobId])
+  })
+
   it('keeps a queued A2 job blocked instead of failing when the NAM version cannot be read', async () => {
     const queueManager = createQueueManager()
     queueManager.addToQueue(buildJobSpec())

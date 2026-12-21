@@ -2151,14 +2151,19 @@ export class QueueManager extends EventEmitter {
     this.statistics.record([removed])
     this.queue.splice(index, 1)
     this.emitQueueUpdate()
-    this.abandonColabWork(removed)
+    this.cancelRemovedJobWork(removed)
   }
 
   /**
-   * A waiting Colab job that leaves the queue must also leave Colab: the service stops
-   * asking for a GPU for it, and a run left over from before a restart is released.
+   * A job can still be queued while checking the local NAM version, waiting for a GPU,
+   * or reconnecting to a previous Colab run. Stop only the work for the removed job.
    */
-  private abandonColabWork(runtime: JobRuntimeState): void {
+  private cancelRemovedJobWork(runtime: JobRuntimeState): void {
+    if (this.currentJob === runtime) {
+      log.info('Selected job was removed from the queue before training started:', runtime.jobId)
+      this.activePreparationAbortController?.abort()
+    }
+
     const attempt = this.colabAttempt?.runtime === runtime ? this.colabAttempt : null
     if (!attempt && !runtime.colab?.resumePending) return
     if (attempt) attempt.abandoned = true
@@ -2207,7 +2212,7 @@ export class QueueManager extends EventEmitter {
       this.queue.splice(index, 0, runtime)
       throw error
     }
-    this.abandonColabWork(runtime)
+    this.cancelRemovedJobWork(runtime)
     return cloneJobSpec(runtime.frozenJob)
   }
 
@@ -2229,7 +2234,7 @@ export class QueueManager extends EventEmitter {
       this.queue = previousQueue
       throw error
     }
-    for (const runtime of removed) this.abandonColabWork(runtime)
+    for (const runtime of removed) this.cancelRemovedJobWork(runtime)
     return restoredDrafts
   }
 
@@ -2761,6 +2766,12 @@ export class QueueManager extends EventEmitter {
       await this.completeRunAfterTraining(runtime, runSettings)
       return 'completed'
     } catch (error) {
+      // Removed from the queue while its NAM version was being read: it is a draft again,
+      // so leave it untouched and let the queue move on to the next job.
+      if (!this.queue.includes(runtime)) {
+        return 'completed'
+      }
+
       if (isA2DiagnosticsPendingError(error)) {
         this.blockRuntimeForPendingA2Diagnostics(runtime, error.message)
         this.emitJobUpdate(runtime)

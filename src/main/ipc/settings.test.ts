@@ -89,8 +89,23 @@ describe('saved diagnostics IPC', () => {
     await harness.handlers.get('settings:validate')?.({})
     await harness.handlers.get('settings:getAcceleratorDiagnostics')?.({})
 
-    expect(harness.saveDiagnosticResult).toHaveBeenCalledWith(harness.settings, 'validation', expect.objectContaining({ overallOk: true }))
-    expect(harness.saveDiagnosticResult).toHaveBeenCalledWith(harness.settings, 'acceleratorDiagnostics', { status: 'ready' })
+    expect(harness.saveDiagnosticResult).toHaveBeenCalledWith(harness.settings, harness.settings, 'validation', expect.objectContaining({ overallOk: true }))
+    expect(harness.saveDiagnosticResult).toHaveBeenCalledWith(harness.settings, harness.settings, 'acceleratorDiagnostics', { status: 'ready' })
+  })
+
+  it('passes the settings current when a check finishes, so a stale result can be dropped', async () => {
+    await startIpc()
+    const ranWith = harness.settings
+    let finish: (summary: unknown) => void = () => undefined
+    harness.inspectAcceleratorDiagnostics.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+
+    const check = harness.handlers.get('settings:getAcceleratorDiagnostics')?.({})
+    const changed: AppSettings = { ...defaultSettings, environmentName: 'other-env' }
+    await harness.handlers.get('settings:save')?.({}, changed)
+    finish({ status: 'ready' })
+    await check
+
+    expect(harness.saveDiagnosticResult).toHaveBeenCalledWith(ranWith, changed, 'acceleratorDiagnostics', { status: 'ready' })
   })
 
   it('returns the saved results for the current settings without running a check', async () => {

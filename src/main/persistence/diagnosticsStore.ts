@@ -4,10 +4,15 @@ import { join } from 'path'
 import log from 'electron-log/main'
 import { buildBackendSettingsKey } from '../../shared/backend-settings'
 import type {
+  AcceleratorDiagnosticsStatus,
   AcceleratorDiagnosticsSummary,
   AppSettings,
+  BackendCheckResult,
   BackendValidationSummary,
   NamVersionInfo,
+  TrainingLaunchCheckResult,
+  TrainingLaunchCheckStatus,
+  TrainingLaunchDiagnosticsStatus,
   TrainingLaunchDiagnosticsSummary
 } from '../types'
 import { atomicWriteJsonSync, readJsonWithBackupSync } from './atomicFile'
@@ -45,11 +50,89 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function readEntry<T>(stored: Record<string, unknown>, key: SavedDiagnosticKey): T | null {
+function isString(value: unknown): value is string {
+  return typeof value === 'string'
+}
+
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === 'string'
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(isString)
+}
+
+function isOneOf<T extends string>(value: unknown, allowed: readonly T[]): value is T {
+  return typeof value === 'string' && allowed.some((option) => option === value)
+}
+
+function hasNullable(record: Record<string, unknown>, keys: readonly string[], type: 'string' | 'boolean' | 'number'): boolean {
+  return keys.every((key) => record[key] === null || typeof record[key] === type)
+}
+
+function isBackendCheckResult(value: unknown): value is BackendCheckResult {
+  return isRecord(value) && typeof value.ok === 'boolean' && isString(value.code) && isString(value.title)
+    && isString(value.message) && isOptionalString(value.detail) && isOptionalString(value.suggestion)
+}
+
+function isBackendValidationSummary(value: unknown): value is BackendValidationSummary {
+  return isRecord(value) && isString(value.checkedAt) && typeof value.overallOk === 'boolean'
+    && isOptionalString(value.settingsKey)
+    && isBackendCheckResult(value.condaReachable) && isBackendCheckResult(value.environmentReachable)
+    && isBackendCheckResult(value.pythonReachable) && isBackendCheckResult(value.namInstalled)
+    && isBackendCheckResult(value.namFullAvailable)
+}
+
+const acceleratorStatuses: readonly AcceleratorDiagnosticsStatus[] = ['ready', 'advisory', 'cpu_only', 'not_visible', 'not_checked', 'error']
+
+function isAcceleratorDiagnosticsSummary(value: unknown): value is AcceleratorDiagnosticsSummary {
+  return isRecord(value) && isString(value.checkedAt) && isOneOf(value.status, acceleratorStatuses)
+    && isString(value.issue) && isString(value.headline) && isString(value.detail)
+    && isOptionalString(value.suggestion) && isStringArray(value.errors)
+    && hasNullable(value, [
+      'pythonVersion', 'pythonExecutable', 'pythonPlatform', 'torchVersion', 'torchCudaVersion', 'hipVersion',
+      'namVersion', 'lightningPackage', 'lightningVersion', 'deviceName', 'hostNvidiaGpuName', 'hostDriverVersion'
+    ], 'string')
+    && hasNullable(value, [
+      'torchImportOk', 'cudaAvailable', 'mpsAvailable', 'namImportOk', 'lightningImportOk',
+      'lightningCudaAvailable', 'hostNvidiaSmiAvailable'
+    ], 'boolean')
+    && hasNullable(value, ['cudaDeviceCount'], 'number')
+}
+
+const trainingLaunchStatuses: readonly TrainingLaunchDiagnosticsStatus[] = ['ready', 'advisory', 'not_checked', 'error']
+const trainingLaunchCheckStatuses: readonly TrainingLaunchCheckStatus[] = ['pass', 'warn', 'fail', 'skip']
+
+function isTrainingLaunchCheckResult(value: unknown): value is TrainingLaunchCheckResult {
+  return isRecord(value) && isOneOf(value.status, trainingLaunchCheckStatuses) && isString(value.code)
+    && isString(value.title) && isString(value.message)
+    && [value.detail, value.suggestion, value.command, value.outputTail].every(isOptionalString)
+}
+
+function isTrainingLaunchDiagnosticsSummary(value: unknown): value is TrainingLaunchDiagnosticsSummary {
+  return isRecord(value) && isString(value.checkedAt) && isOneOf(value.status, trainingLaunchStatuses)
+    && isString(value.issue) && isString(value.headline) && isString(value.detail)
+    && isOptionalString(value.suggestion) && isString(value.processArch) && isStringArray(value.errors)
+    && Array.isArray(value.checks) && value.checks.every(isTrainingLaunchCheckResult)
+    && hasNullable(value, [
+      'workspaceRoot', 'workspacePath', 'appExecutablePath', 'nodePtyHelperPath', 'nodePtyHelperMode', 'nodePtyHelperError'
+    ], 'string')
+    && hasNullable(value, ['nodePtyHelperExists', 'nodePtyHelperExecutable'], 'boolean')
+}
+
+const namVersionCheckStatuses: readonly NamVersionInfo['checkStatus'][] = ['ok', 'offline', 'rate_limited', 'error']
+
+function isNamVersionInfo(value: unknown): value is NamVersionInfo {
+  return isRecord(value) && isOneOf(value.checkStatus, namVersionCheckStatuses)
+    && hasNullable(value, ['installedVersion', 'latestVersion', 'latestReleaseUrl', 'publishedAt'], 'string')
+    && hasNullable(value, ['isUpToDate'], 'boolean')
+    && isOptionalString(value.errorMessage) && isOptionalString(value.checkedAt)
+}
+
+/** A malformed entry (a hand-edited or damaged file) loads as "Not checked" instead of breaking a screen. */
+function readEntry<T>(stored: Record<string, unknown>, key: SavedDiagnosticKey, isValid: (value: unknown) => value is T): T | null {
   const value = stored[key]
-  // Entries are written by this module from typed results; the version check below
-  // discards files from other app versions, whose result shapes may differ.
-  return isRecord(value) ? value as T : null
+  return isValid(value) ? value : null
 }
 
 function readStoredDiagnostics(settings: AppSettings): StoredDiagnostics | null {
@@ -61,10 +144,10 @@ function readStoredDiagnostics(settings: AppSettings): StoredDiagnostics | null 
   return {
     appVersion: app.getVersion(),
     targetKey: buildTargetKey(settings),
-    validation: readEntry<BackendValidationSummary>(stored, 'validation'),
-    acceleratorDiagnostics: readEntry<AcceleratorDiagnosticsSummary>(stored, 'acceleratorDiagnostics'),
-    trainingLaunchDiagnostics: readEntry<TrainingLaunchDiagnosticsSummary>(stored, 'trainingLaunchDiagnostics'),
-    namVersionInfo: readEntry<NamVersionInfo>(stored, 'namVersionInfo')
+    validation: readEntry(stored, 'validation', isBackendValidationSummary),
+    acceleratorDiagnostics: readEntry(stored, 'acceleratorDiagnostics', isAcceleratorDiagnosticsSummary),
+    trainingLaunchDiagnostics: readEntry(stored, 'trainingLaunchDiagnostics', isTrainingLaunchDiagnosticsSummary),
+    namVersionInfo: readEntry(stored, 'namVersionInfo', isNamVersionInfo)
   }
 }
 
@@ -84,12 +167,22 @@ export function loadSavedDiagnostics(settings: AppSettings): SavedDiagnostics {
   }
 }
 
-/** Results for other settings or another app version are replaced, not merged. */
+/**
+ * Results for other settings or another app version are replaced, not merged. A check that
+ * finishes after the backend or workspace changed describes an old setup, so it is dropped
+ * rather than allowed to replace the results saved for the current one.
+ */
 export function saveDiagnosticResult<K extends SavedDiagnosticKey>(
   settings: AppSettings,
+  currentSettings: AppSettings,
   key: K,
   value: SavedDiagnostics[K]
 ): void {
+  if (buildTargetKey(settings) !== buildTargetKey(currentSettings)) {
+    log.info(`Not saving the ${key} diagnostic result: the backend or workspace changed while it ran.`)
+    return
+  }
+
   try {
     let stored: StoredDiagnostics | null = null
     try {

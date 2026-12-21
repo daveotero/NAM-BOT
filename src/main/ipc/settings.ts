@@ -34,7 +34,7 @@ function validateAndBroadcast(): Promise<BackendValidationSummary> {
 
   const validation = (async (): Promise<BackendValidationSummary> => {
     const result = { ...await validateBackend(settings), settingsKey }
-    saveDiagnosticResult(settings, 'validation', result)
+    saveDiagnosticResult(settings, getCurrentSettings(), 'validation', result)
     if (cachedSettings && buildBackendSettingsKey(cachedSettings) === settingsKey) {
       BrowserWindow.getAllWindows().forEach((win) => {
         win.webContents.send('backend:validationUpdated', result)
@@ -105,7 +105,7 @@ export function setupIpcHandlers(): void {
       const settings: AppSettings = cachedSettings || loadSettings()
       cachedSettings = settings
       const result = await inspectAcceleratorDiagnostics(settings)
-      saveDiagnosticResult(settings, 'acceleratorDiagnostics', result)
+      saveDiagnosticResult(settings, getCurrentSettings(), 'acceleratorDiagnostics', result)
       return result
     } catch (error) {
       log.error('Failed to inspect accelerator diagnostics:', error)
@@ -118,7 +118,7 @@ export function setupIpcHandlers(): void {
       const settings: AppSettings = cachedSettings || loadSettings()
       cachedSettings = settings
       const result = await inspectTrainingLaunchDiagnostics(settings)
-      saveDiagnosticResult(settings, 'trainingLaunchDiagnostics', result)
+      saveDiagnosticResult(settings, getCurrentSettings(), 'trainingLaunchDiagnostics', result)
       return result
     } catch (error) {
       log.error('Failed to inspect training launch diagnostics:', error)
@@ -132,7 +132,7 @@ export function setupIpcHandlers(): void {
     try {
       const result = await getNamVersionInfo(settings)
       getQueueManager().setKnownNamVersion(settings, result.installedVersion)
-      saveDiagnosticResult(settings, 'namVersionInfo', result)
+      saveDiagnosticResult(settings, getCurrentSettings(), 'namVersionInfo', result)
       return result
     } catch (error) {
       log.error('Failed to get NAM version info:', error)
