@@ -195,7 +195,7 @@ export interface HarnessOptions {
 /** A logger that keeps what the engine wrote, one line per call. */
 export function createCapturingLogger(): ColabLogger & { lines: string[] } {
   const lines: string[] = []
-  const write = (level: string) => (message: string, ...details: unknown[]): void => {
+  const write = (level: string): ColabLogger['info'] => (message: string, ...details: unknown[]): void => {
     lines.push(`${level} ${message} ${details.map((detail) => (typeof detail === 'string' ? detail : JSON.stringify(detail))).join(' ')}`.trim())
   }
   return { lines, info: write('info'), warn: write('warn'), error: write('error') }
