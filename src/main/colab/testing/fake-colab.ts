@@ -151,6 +151,7 @@ export class FakeColab {
    * (2026-12-12) for about 8 seconds after its `api` endpoint was already up.
    */
   kernelStartFailures = 0
+  kernelProbeFailures = 0
   refusals: Refusal[] = []
   /** Simulated time a creation takes (lets a test cancel in the middle of it). */
   createDelayMs = 0
@@ -568,6 +569,10 @@ export class FakeColab {
       getKernelState: async (kernelId): Promise<string | null> => {
         if (this.offline) throw new TypeError('fetch failed')
         if (!runtime.alive) return null
+        if (this.kernelProbeFailures > 0) {
+          this.kernelProbeFailures -= 1
+          throw new Error('Checking the Jupyter kernel failed with HTTP 503')
+        }
         this.tick(runtime)
         const kernel = runtime.kernels.get(kernelId)
         return kernel ? (kernel.busy ? 'busy' : 'idle') : null

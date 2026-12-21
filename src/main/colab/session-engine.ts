@@ -642,7 +642,7 @@ export class ColabSessionEngine implements ColabTrainingService {
       guidance = networkOfflineGuidance(phase === 'training')
       phase = working ? 'reconnecting' : phase
       message = 'This computer is offline; NAM-BOT reconnects as soon as the connection is back.'
-    } else if (this.active && phase === 'starting-runtime') {
+    } else if (this.active && phase === 'starting-runtime' && !this.active.cellStarted) {
       // A runtime that was just assigned answers HTTP 503 for a few seconds while its Jupyter
       // server comes up (seen on real Colab). That is part of starting, not a lost connection.
     } else if (this.active && working && (this.link.httpDown || (this.link.wsDown && phase === 'training'))) {
@@ -1423,7 +1423,7 @@ export class ColabSessionEngine implements ColabTrainingService {
    * Runs one idempotent operation against the runtime. Waits through offline periods,
    * retries hiccups, and reports a reclaimed runtime as RuntimeLostError.
    */
-  private async remote<T>(job: JobRun, session: Session, operation: () => Promise<T>): Promise<T> {
+  private async remote<T>(job: JobRun, session: Session, operation: () => Promise<T>, retry: 'bounded' | 'reattach' = 'bounded'): Promise<T> {
     let failures = 0
     for (;;) {
       job.signal.throwIfAborted()
@@ -1448,7 +1448,9 @@ export class ColabSessionEngine implements ColabTrainingService {
         if (verdict === 'auth') {
           throw error instanceof ColabAuthError ? error : new ColabAuthError('Google no longer accepts the saved sign-in', true)
         }
-        if (verdict !== 'offline' && failures >= this.timings.maxRemoteRetries) {
+        // Failing a reattachment clears saved progress and arms idle GPU release.
+        // Keep probing with backoff until we have evidence, or the user stops it.
+        if (retry === 'bounded' && verdict !== 'offline' && failures >= this.timings.maxRemoteRetries) {
           throw error
         }
         this.log.warn(`Colab runtime call failed (${verdict}); retrying:`, describeError(error))
@@ -1930,7 +1932,7 @@ export class ColabSessionEngine implements ColabTrainingService {
           const verdict = await this.diagnose(current, null)
           if (verdict === 'gone') throw new RuntimeLostError('runtime-reclaimed')
           if (verdict !== 'alive') throw new Error(`Colab is not reachable (${verdict})`)
-        })
+        }, startingFresh ? 'bounded' : 'reattach')
       } catch (error) {
         if (!(error instanceof RuntimeLostError)) {
           throw error
@@ -2450,7 +2452,7 @@ export class ColabSessionEngine implements ColabTrainingService {
           if (now - lastKernelCheck >= this.timings.kernelCheckMs) {
             lastKernelCheck = now
             const state = await transport.getKernelState(await this.kernelOf(session))
-            idleStrikes = state === 'busy' ? 0 : idleStrikes + 1
+            idleStrikes = state === null || state === 'idle' || state === 'dead' ? idleStrikes + 1 : 0
             if (idleStrikes >= 2) {
               const exitCode = await this.readExitCode(session, paths)
               if (exitCode !== null) {
@@ -2579,16 +2581,23 @@ export class ColabSessionEngine implements ColabTrainingService {
       await transport.interruptKernel(kernelId)
       for (;;) {
         const exited = exitCodePath !== null && (await transport.readFrom(exitCodePath, 0)) !== null
-        if (exited || (await transport.getKernelState(kernelId)) === 'idle') {
-          return
+        if (exited) return
+        try {
+          const state = await transport.getKernelState(kernelId)
+          if (state === 'idle') return
+          if (state === null) break
+        } catch (error) {
+          // An inconclusive probe must not skip the grace period or leave an
+          // interrupted but still busy kernel running alongside its replacement.
+          this.log.warn('Could not verify that the Colab kernel stopped:', describeError(error))
         }
         if (this.clock.now() >= deadline) {
+          this.log.warn('The Colab kernel did not stop in time; replacing it')
+          await transport.deleteKernel(kernelId)
           break
         }
         await sleep(this.clock, 2_000)
       }
-      this.log.warn('The Colab kernel did not stop in time; replacing it')
-      await transport.deleteKernel(kernelId)
     } catch (error) {
       this.log.warn('Could not stop the work on the Colab runtime cleanly:', describeError(error))
       if ((await this.diagnose(session, error)) === 'gone') {
@@ -2678,16 +2687,26 @@ export class ColabSessionEngine implements ColabTrainingService {
    * kernel is expected if training finished while NAM-BOT was closed. */
   private async verifySavedTraining(job: JobRun, session: Session): Promise<void> {
     const kernel = await this.kernelOf(session)
-    const state = await this.remote(job, session, () => session.transport.getKernelState(kernel))
-    if (state !== 'busy' && await this.remote(job, session, () => this.readExitCode(session, job.paths)) === null) {
-      if (state === null) {
+    const verified = await this.remote(job, session, async () => {
+      // A completed run can still be collected if the kernel endpoint is down.
+      if (await this.readExitCode(session, job.paths) !== null) return 'finished'
+      const state = await session.transport.getKernelState(kernel)
+      if (state === 'busy') return 'busy'
+      if (state !== null && state !== 'idle' && state !== 'dead') {
+        throw new Error('Waiting for the saved Colab kernel to report its state')
+      }
+      // The trainer can finish between the two requests.
+      return await this.readExitCode(session, job.paths) !== null ? 'finished' : state
+    }, 'reattach')
+    job.signal.throwIfAborted()
+    if (verified !== 'busy' && verified !== 'finished') {
+      if (verified === null || verified === 'dead') {
         session.holdAbort?.abort()
         session.kernelId = null
         this.saveRuntime(session)
       }
       throw new RuntimeLostError('kernel-lost')
     }
-    job.signal.throwIfAborted()
     job.verifiedReattachment = true
   }
 

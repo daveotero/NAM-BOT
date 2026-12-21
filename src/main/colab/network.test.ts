@@ -87,6 +87,38 @@ afterEach(() => {
   folder = null
 })
 
+describe('Jupyter kernel status', () => {
+  it.each([401, 403, 404, 429, 500, 502, 503, 504])('only reports a missing kernel for a confirmed 404 (HTTP %i)', async status => {
+    let probes = 0
+    vi.stubGlobal('fetch', async (url: string): Promise<Response> => {
+      if (url.endsWith('/api/kernels/kernel-1')) {
+        probes += 1
+        return new Response('{}', { status })
+      }
+      return new Response(JSON.stringify({
+        name: 'runtimes/nam-bot-test',
+        connectionInfo: { url: 'https://runtime.example.test', token: 'refreshed' }
+      }))
+    })
+    const state = createClient().getKernelState('kernel-1')
+    if (status === 404) await expect(state).resolves.toBeNull()
+    else await expect(state).rejects.toThrow(`HTTP ${status}`)
+    expect(probes).toBe([401, 403, 404].includes(status) ? 2 : 1)
+  })
+
+  it.each(['null', '[]', '{}', 'invalid', '{"execution_state":null}', '{"execution_state":42}',
+    '{"execution_state":"unknown"}', '{"execution_state":""}', '{"id":"other","execution_state":"idle"}'
+  ])('rejects an indeterminate kernel response: %s', async body => {
+    vi.stubGlobal('fetch', async (): Promise<Response> => new Response(body))
+    await expect(createClient().getKernelState('kernel-1')).rejects.toThrow()
+  })
+
+  it.each(['busy', 'idle', 'starting', 'dead'])('recognizes the %s kernel state', async state => {
+    vi.stubGlobal('fetch', async (): Promise<Response> => new Response(JSON.stringify({ id: 'kernel-1', execution_state: state })))
+    await expect(createClient().getKernelState('kernel-1')).resolves.toBe(state)
+  })
+})
+
 describe('time limits on Colab network calls', () => {
   it('fails a request that never gets an answer, aborts it, and counts it as a network problem', async () => {
     stubStalledFetch()

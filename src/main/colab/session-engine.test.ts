@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_COLAB_SETTINGS } from '../types/colab'
+import { ColabApiClient } from './colab-api'
+import { JupyterRuntimeClient, RuntimeConnectionProvider } from './jupyter-transport'
 import { parseState } from './session-state'
 import { CAPACITY_REFUSAL, FakeClock, FakeColab, QUOTA_REFUSAL } from './testing/fake-colab'
 import { createCapturingLogger, createHarness, createRecorder, expectedTrainerLog, Harness, MemoryStateStore, MemoryTokenStore, removeTestFolders, signedInTokens } from './testing/harness'
@@ -15,6 +17,8 @@ const lateRefusals = [
 ]
 
 afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   removeTestFolders()
 })
 
@@ -917,6 +921,22 @@ describe('when Colab takes the runtime back', () => {
     expect(result.guidance?.severity).toBe('error')
   })
 
+  it('retries a fresh kernel probe and ignores transient status errors during active training', async () => {
+    const h = createHarness()
+    h.world.kernelProbeFailures = 1
+    const { promise, recorder } = h.start('job-1')
+    await h.clock.advance(1_999)
+    expect(h.world.kernelProbeFailures).toBe(0)
+    expect(h.world.cells).toEqual([])
+    await h.clock.advance(1)
+    expect(recorder.started).toEqual([{ resumed: false, gpu: 'T4' }])
+    h.world.kernelProbeFailures = 2
+    expect((await h.clock.runUntil(promise)).outcome).toBe('completed')
+    expect(h.world.kernelProbeFailures).toBe(0)
+    expect(recorder.restarts).toEqual([])
+    expect(h.world.cells.filter(cell => cell.kind === 'training')).toHaveLength(1)
+  })
+
   it('replaces a dead kernel on the same runtime', async () => {
     const harness = createHarness()
     harness.world.totalEpochs = 30
@@ -1000,6 +1020,64 @@ describe('app restart', () => {
     expect(h.world.uploads).toHaveLength(0)
   })
 
+  it.each([
+    { name: '503 then busy', failures: [503] },
+    { name: 'prolonged outage and ambiguous states', failures: [503, 503, 503, 503, 503, 'unknown', 'starting'] }
+  ])('preserves a live free GPU through startup kernel probes: $name', async ({ failures }) => {
+    const first = createHarness({ settings: { releaseOnQuit: false } })
+    const { world, clock, stateStore, tokenStore, root } = first
+    world.totalEpochs = 60
+    const run = first.start('job-1')
+    await clock.advance(MINUTE)
+    await first.engine.dispose()
+    expect((await run.promise).outcome).toBe('canceled')
+    const saved = parseState(stateStore.serialized)
+    const uploads = [...world.uploads]
+    const trainer = world.aliveRuntimes()[0].trainer
+    const start = clock.now()
+    const probes: number[] = []
+    // Use the production HTTP decoder for the probe, leaving all other operations on FakeColab.
+    const client = new JupyterRuntimeClient(new RuntimeConnectionProvider(
+      new ColabApiClient(async () => 'fake'), 'runtimes/test',
+      { url: 'https://runtime.example.test', token: 'fake', expireTime: new Date(Date.now() + 3_600_000).toISOString() }
+    ))
+    vi.stubGlobal('fetch', async (url: string): Promise<Response> => {
+      expect(url).toBe(`https://runtime.example.test/api/kernels/${saved.runtime?.kernelId}`)
+      const reply = failures[probes.length] ?? 'busy'
+      probes.push(clock.now() - start)
+      return typeof reply === 'number' ? new Response('', { status: reply })
+        : new Response(JSON.stringify({ execution_state: reply }))
+    })
+    const create = world.createTransport
+    vi.spyOn(world, 'createTransport').mockImplementation(runtime => {
+      const transport = create(runtime)
+      const probe = transport.getKernelState
+      transport.getKernelState = id => probes.length <= failures.length ? client.getKernelState(id) : probe(id)
+      return transport
+    })
+    const second = createHarness({ world, clock, stateStore, tokenStore, root })
+    expect(await second.engine.getResumableJobs()).toEqual(['job-1'])
+    const again = second.start('job-1', { resumePending: true, reattachOnly: true, uploadSignedInAt: tokenStore.tokens?.obtainedAt })
+    await clock.advance(1_999)
+    expect(probes).toEqual([0])
+    expect(second.engine.getStatus().phase).toBe('reconnecting')
+    expect(again.recorder.started).toEqual([])
+    expect(parseState(stateStore.serialized)).toMatchObject({ job: saved.job, runtime: saved.runtime })
+    await clock.advance(31_000)
+    expect(world.deleted).toEqual([])
+    expect(world.aliveRuntimes()[0].trainer).toBe(trainer)
+    expect(trainer?.done).toBe(false)
+    expect((await clock.runUntil(again.promise)).outcome).toBe('completed')
+    expect(probes).toEqual([0, 2_000, 6_000, 14_000, 29_000, 59_000, 89_000, 119_000].slice(0, failures.length + 1))
+    expect(again.recorder.started).toEqual([{ resumed: true, gpu: 'T4' }])
+    expect(again.recorder.restarts).toEqual([])
+    expect(world.cells.filter(cell => cell.kind === 'training')).toHaveLength(1)
+    expect(world.uploads).toEqual(uploads)
+    expect(world.deleted).toEqual([])
+    expect(world.createdCount()).toBe(1)
+    expect(run.recorder.terminal + again.recorder.terminal).toBe(expectedTrainerLog(60))
+  })
+
   it.each(['alive', 'lost', 'paused', 'legacy', 'dead kernel'])('only follows an existing run during startup recovery: %s', async scenario => {
     const clock = new FakeClock()
     const world = new FakeColab(clock)
@@ -1059,10 +1137,12 @@ describe('app restart', () => {
     await clock.runUntil(run.promise)
     await clock.advance(3 * MINUTE)
 
+    world.kernelProbeFailures = 1
     const second = createHarness({ clock, world, stateStore, root: first.root, settings: { releaseOnQuit: false } })
     const again = second.start('job-1', { resumePending: true, reattachOnly: true })
     const result = await clock.runUntil(again.promise)
     expect(result.outcome).toBe('completed')
+    expect(world.kernelProbeFailures).toBe(1)
     expect(again.recorder.started).toEqual([{ resumed: true, gpu: 'T4' }])
     expect(world.cells.filter(cell => cell.kind === 'training')).toHaveLength(1)
     expect(result.exitCode).toBe(0)
@@ -1434,7 +1514,11 @@ describe('canceling', () => {
     harness.world.ignoreInterrupt = true
     const { promise } = harness.start('job-1')
     await harness.clock.advance(2 * MINUTE)
+    harness.world.kernelProbeFailures = 1
     void harness.engine.cancelJob('job-1')
+    await harness.clock.advance(2_000)
+    expect(harness.world.kernelProbeFailures).toBe(0)
+    expect(harness.world.aliveRuntimes()[0].kernels.size).toBe(1)
     expect((await harness.clock.runUntil(promise)).outcome).toBe('canceled')
     expect(harness.world.aliveRuntimes()[0].kernels.size).toBe(0)
     harness.world.totalEpochs = 3

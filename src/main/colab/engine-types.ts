@@ -83,7 +83,7 @@ export interface RuntimeTransport {
   /** Bytes from offset onward; null when the file does not exist. */
   readFrom(remotePath: string, offset: number): Promise<Buffer | null>
   createKernel(): Promise<string>
-  /** 'busy' | 'idle' | 'starting' ...; null when the kernel is unknown to the server. */
+  /** Only a confirmed missing kernel returns null. Uncertain responses must reject. */
   getKernelState(kernelId: string): Promise<string | null>
   interruptKernel(kernelId: string): Promise<void>
   deleteKernel(kernelId: string): Promise<void>

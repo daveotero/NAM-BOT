@@ -338,11 +338,15 @@ export class JupyterRuntimeClient {
 
   async getKernelState(kernelId: string): Promise<string | null> {
     const response = await this.fetchRuntime(`api/kernels/${kernelId}`, this.timeouts.controlMs)
-    if (!response.ok) {
-      return null
+    // fetchRuntime already refreshed the proxy token and retried a 404 once.
+    // Only a confirmed absence may cause the engine to discard a saved kernel.
+    if (response.status === 404) return null
+    const payload = this.parseJson(this.expectOk(response, 'Checking the Jupyter kernel'))
+    if (isRecord(payload) && (payload.id === undefined || payload.id === kernelId)) {
+      const state = payload.execution_state
+      if (state === 'busy' || state === 'idle' || state === 'starting' || state === 'dead') return state
     }
-    const payload = this.parseJson(response)
-    return isRecord(payload) && typeof payload.execution_state === 'string' ? payload.execution_state : null
+    throw new Error('Jupyter did not return a recognized state for the requested kernel')
   }
 
   async interruptKernel(kernelId: string): Promise<void> {
