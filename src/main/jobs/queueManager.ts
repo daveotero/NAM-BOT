@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmdirSync,
   rmSync,
@@ -546,14 +547,23 @@ function parseCheckpointFile(
   return null
 }
 
-function artifactKey(filePath: string): string {
-  const absolute = resolve(filePath)
-  return process.platform === 'win32' ? absolute.toLowerCase() : absolute
+interface ArtifactIdentity {
+  key: string
+  fingerprint: string
+  modifiedAt: number
 }
 
-function getArtifactFingerprint(filePath: string): string {
-  const stats = statSync(filePath)
-  return `${stats.mtimeMs}:${stats.size}`
+/** Follow directory links and retain the full file ID even on 64-bit volumes. */
+function artifactIdentity(filePath: string): ArtifactIdentity {
+  const stats = statSync(filePath, { bigint: true })
+  const key = stats.ino ? `${stats.dev}:${stats.ino}` : realpathSync.native(filePath)
+  return { key, fingerprint: `${stats.mtimeNs}:${stats.size}`, modifiedAt: Number(stats.mtimeMs) }
+}
+
+function samePhysicalPath(left: string, right: string): boolean {
+  if (resolve(left) === resolve(right)) return true
+  if (!existsSync(left) || !existsSync(right)) return false
+  return artifactIdentity(left).key === artifactIdentity(right).key
 }
 
 function isTrainingArtifactPath(filePath: string): boolean {
@@ -571,7 +581,8 @@ function snapshotTrainingArtifacts(outputRootDirectory: string): Map<string, str
       continue
     }
     try {
-      snapshot.set(artifactKey(filePath), getArtifactFingerprint(filePath))
+      const { key, fingerprint } = artifactIdentity(filePath)
+      snapshot.set(key, fingerprint)
     } catch (error) {
       log.warn('Failed to snapshot pre-existing training artifact:', filePath, error)
     }
@@ -588,7 +599,8 @@ function readPackedBestSubmodels(
   }
 
   try {
-    if (artifactBaseline?.get(artifactKey(metadataPath)) === getArtifactFingerprint(metadataPath)) {
+    const { key, fingerprint } = artifactIdentity(metadataPath)
+    if (artifactBaseline?.get(key) === fingerprint) {
       return []
     }
 
@@ -680,10 +692,6 @@ function walkTrainingArtifacts(rootDir: string, depth: number): string[] {
   return files
 }
 
-function getFileModifiedAt(filePath: string): number {
-  return statSync(filePath).mtimeMs
-}
-
 function buildCheckpointSummary(
   outputRunDirectory: string,
   startedAt: string | undefined,
@@ -699,10 +707,11 @@ function buildCheckpointSummary(
   const startedAtMs = startedAt ? Date.parse(startedAt) : 0
   const files = walkTrainingArtifacts(outputRunDirectory, 4).filter((filePath) => {
     try {
-      if (artifactBaseline?.get(artifactKey(filePath)) === getArtifactFingerprint(filePath)) {
+      const { key, fingerprint, modifiedAt } = artifactIdentity(filePath)
+      if (artifactBaseline?.get(key) === fingerprint) {
         return false
       }
-      return getFileModifiedAt(filePath) >= startedAtMs - 15_000
+      return modifiedAt >= startedAtMs - 15_000
     } catch (error) {
       log.warn('Failed to stat training artifact:', filePath, error)
       return false
@@ -1316,21 +1325,21 @@ export class QueueManager extends EventEmitter {
     }
 
     const targetPath = join(outputAudioDirectory, basename(sourcePath))
-    if (sourcePath.toLowerCase() === targetPath.toLowerCase()) {
-      runtime.publishedModelPath = sourcePath
-      return
-    }
-
-    const local = this.currentJob
-    const sharesLocalRoot = local && local !== runtime && local.outputRootDir &&
-      resolve(outputAudioDirectory).toLowerCase() === resolve(local.outputRootDir).toLowerCase()
-    const conflicts = sharesLocalRoot && (basename(targetPath).toLowerCase() === 'model.nam' ||
-      buildPublishedModelPath(local, targetPath).toLowerCase() === targetPath.toLowerCase())
-    const destinationPath = buildUniqueSiblingPath(conflicts ? targetPath.replace(/\.nam$/i, ' - Colab.nam') : targetPath)
     try {
+      if (samePhysicalPath(sourcePath, targetPath)) {
+        runtime.publishedModelPath = sourcePath
+        return
+      }
+      const local = this.currentJob
+      const sharesLocalRoot = local && local !== runtime && local.outputRootDir &&
+        samePhysicalPath(outputAudioDirectory, local.outputRootDir)
+      const conflicts = sharesLocalRoot && (basename(targetPath).toLowerCase() === 'model.nam' ||
+        buildPublishedModelPath(local, targetPath).toLowerCase() === targetPath.toLowerCase())
+      const destinationPath = buildUniqueSiblingPath(conflicts ? targetPath.replace(/\.nam$/i, ' - Colab.nam') : targetPath)
       copyFileSync(sourcePath, destinationPath)
       if (local && local !== runtime) {
-        this.artifactBaselines.get(local.jobId)?.set(artifactKey(destinationPath), getArtifactFingerprint(destinationPath))
+        const { key, fingerprint } = artifactIdentity(destinationPath)
+        this.artifactBaselines.get(local.jobId)?.set(key, fingerprint)
       }
       runtime.publishedModelPath = destinationPath
       this.appendUserMessage(runtime, `Final model copied to output audio folder: ${destinationPath}`)
@@ -2194,6 +2203,11 @@ export class QueueManager extends EventEmitter {
     }
     getColabService()?.updateSettings(saved)
     if (changes.size) this.emit('queueUpdated', this.getQueue())
+    // Startup reattachment runs outside normal dispatch. Once a verified run
+    // loses its GPU, explicit approval can resume it unless the queue is paused.
+    if (!this.controlState.pauseReason && target !== 'local' && waiting.some(job => this.isResumePendingColabJob(job))) {
+      this.dispatchEnabled = true
+    }
     this.wakeDispatch()
     return saved
   }

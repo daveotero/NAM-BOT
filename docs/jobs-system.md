@@ -97,6 +97,8 @@ Output folder/
 
 **Open Folder**, **Extra copy** beside the WAV, filename options, metadata, and reports work as they do for a local run. A job that Colab had to start again on a new GPU can leave an earlier trainer folder next to the final one.
 
+If a Colab copy would use the same filename as a concurrent local run in the same folder, NAM-BOT adds ` - Colab` to the copy’s name. This also applies when the recording folder points to the local output folder through a directory junction or symbolic link.
+
 ### Stopping a Colab job
 
 **Stop** offers the same choices. **Discard & stop** ends the run on Colab; if Colab does not confirm within 30 seconds, NAM-BOT ends the run anyway and moves on. Nothing runs on this computer for a Colab job, so **Force Stop** ends it at once and never pauses the queue. Releasing the Colab GPU from Settings while a job trains stops that job and marks it canceled with the reason.

@@ -62,8 +62,10 @@ export default function ColabSettingsSection(): JSX.Element {
   }
   const fallbackUnavailable = settings.maxQueueWaitMinutes === 0
   const unitRate = getUnitRateHint(gpuOptions, settings.preferredGpu, tier, gpu)
+  const noEligibleGpu = gpuOptions.length > 0 && !gpuOptions.some(option => option.eligible)
   // Free and unknown plans give the GPU back as soon as the queue is empty, whatever is stored.
   const paid = tier === 'pro' || tier === 'pro_plus'
+  const showRate = paid && (!noEligibleGpu || Boolean(gpu))
 
   return (
     <>
@@ -128,24 +130,29 @@ export default function ColabSettingsSection(): JSX.Element {
           <div className="property-row">
             <label className="form-label" htmlFor="colab-gpu">GPU</label>
             <div className="property-control">
-              <select id="colab-gpu" className="form-select" value={settings.preferredGpu}
+              <select id="colab-gpu" className="form-select" value={settings.preferredGpu} disabled={noEligibleGpu}
                 title="Automatic tries L4 whenever Google offers it to your account, then T4. A healthy session stays in use."
                 onChange={(event) => update({ preferredGpu: event.target.value })}>
                 {buildGpuChoices(gpuOptions, settings.preferredGpu, tier ?? 'unknown').map((choice) => (
                   <option key={choice.value} value={choice.value} disabled={choice.disabled}>{choice.label}</option>
                 ))}
               </select>
-              {paid && <div className="colab-account">
+              {showRate && <div className="colab-account">
                 <span className="property-hint colab-rate">{unitRate ?? 'Hourly rate unavailable'}</span>
                 <button type="button" className="colab-info" aria-label="About compute unit balance"
                   aria-expanded={showBalanceHelp} aria-controls="colab-balance-help"
                   onClick={() => setShowBalanceHelp(!showBalanceHelp)}>ⓘ</button>
               </div>}
-              {paid && <p className="property-hint" hidden={!showBalanceHelp} id="colab-balance-help">
+              {showRate && <p className="property-hint" hidden={!showBalanceHelp} id="colab-balance-help">
                 Google doesn’t share your remaining balance with NAM-BOT. Check it in Colab. Hourly rates are estimates.
               </p>}
               {isLoadingGpuOptions && <p className="property-hint">Asking Google which GPUs you can use...</p>}
-              {isPreferredGpuUnavailable(gpuOptions, settings.preferredGpu) && (
+              {noEligibleGpu ? (
+                <div className="colab-account">
+                  <span className="property-hint">Google offered no eligible GPUs for a new session.</span>
+                  <button type="button" className="btn btn-sm btn-secondary" disabled={isLoadingGpuOptions} onClick={() => void loadGpuOptions()}>Retry</button>
+                </div>
+              ) : isPreferredGpuUnavailable(gpuOptions, settings.preferredGpu) && (
                 <p className="property-hint">{isPreferredGpuUnavailable(gpuOptions, 'auto')
                   ? 'Automatic needs an eligible L4 or T4. Choose an available GPU to train on Colab.'
                   : 'Your saved GPU is not available to this account, so NAM-BOT picks one automatically.'}</p>

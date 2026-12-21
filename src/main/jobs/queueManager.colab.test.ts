@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -536,9 +536,13 @@ describe('Both routing', () => {
     await clock.runUntil(second.engine.dispose())
   })
 
-  it('never publishes a concurrent Colab copy as a missing local model, including Windows case aliases', async () => {
+  it.each(['case', 'link'])('never publishes a concurrent Colab copy as a missing local model through a %s alias', async alias => {
     const root = join(mockPaths.userDataPath, 'Captures')
-    const audioRoot = process.platform === 'win32' ? join(mockPaths.userDataPath, 'captures') : root
+    mkdirSync(root, { recursive: true })
+    const alternateCase = join(mockPaths.userDataPath, 'captures')
+    const audioRoot = alias === 'link' ? join(mockPaths.userDataPath, 'Recording')
+      : existsSync(alternateCase) ? alternateCase : root
+    if (alias === 'link') symlinkSync(root, audioRoot, process.platform === 'win32' ? 'junction' : 'dir')
     const manager = createQueueManager()
     manager.setKnownNamVersion(defaultSettings, '0.13.0')
     let exit = (): void => undefined
@@ -558,11 +562,12 @@ describe('Both routing', () => {
     })
     const copied = remote.publishedModelPath ?? ''
     expect(dirname(copied)).toBe(audioRoot)
-    const model = readFileSync(copied, 'utf8')
+    const model = readFileSync(copied)
     exit()
     await running
     expect(local).toMatchObject({ status: 'failed', errorCategory: 'missing_model_artifact' })
-    expect(readFileSync(copied, 'utf8')).toBe(model)
+    expect(readFileSync(join(root, basename(copied)))).toEqual(model)
+    expect(basename(copied)).toMatch(/ - Colab\.nam$/)
   })
 
   it.each([
@@ -1340,13 +1345,16 @@ describe('reconnecting by itself after a restart', () => {
     expect(runNamFullMock).not.toHaveBeenCalled()
   })
 
-  it('reconnects by account without minting upload consent if the surviving kernel disappears', async () => {
+  it.each([true, false])('only dispatches a newly approved upload when unpaused (verified reattachment=%s)', async verified => {
     service.auth = { status: 'signed-in', account: { email: 'owner@example.test', tier: 'pro', signedInAt: consent } }
     await crashWhileTraining(false)
     const next = new FakeColabService()
     next.getResumableJobs = async () => ['colab-job']
     next.auth = { status: 'signed-in', account: { email: 'owner@example.test', tier: 'pro', signedInAt: 'new' } }
-    next.onRun = run => run.settle(colabResult('needs-approval'))
+    next.onRun = run => {
+      if (verified) run.handlers.onStarted({ runtime: { id: 'runtime-1', gpu: 'T4', startedAt: consent }, resumed: true })
+      run.settle(colabResult('needs-approval'))
+    }
     setColabService(next)
     const restored = createQueueManager()
     expect(await restored.reattachInterruptedColabJobs()).toEqual(['colab-job'])
@@ -1354,8 +1362,19 @@ describe('reconnecting by itself after a restart', () => {
     expect(next.runs[0].request.uploadSignedInAt).toBe(consent)
     expect(savedQueue()[0]).toMatchObject({ status: 'queued', colab: { resumePending: true } })
     expect(savedQueue()[0].uploadSignedInAt).toBeUndefined()
-    await restored.resumeQueue()
     expect(next.runs).toHaveLength(1)
+    expect(restored.getControlState().pauseReason).toBe(verified ? null : 'restart')
+    const change = { previous: 'colab', location: 'colab', signedInAt: 'new' } as const
+    expect(() => restored.changeTrainingLocation({ ...change, approvedJobIds: [] })).toThrow('queue changed')
+    next.onRun = run => trainOnColab(next, run)
+    restored.changeTrainingLocation({ ...change, approvedJobIds: ['colab-job'] })
+    if (!verified) {
+      expect(next.runs).toHaveLength(1)
+      await restored.resumeQueue()
+    }
+    await vi.waitFor(() => expect(restored.getQueue()[0].status).toBe('succeeded'))
+    expect(next.runs).toHaveLength(2)
+    expect(next.runs[1].request).toMatchObject({ uploadSignedInAt: 'new', reattachOnly: false })
   })
 
   it('keeps the restart pause if the original runtime disappears during verification', async () => {

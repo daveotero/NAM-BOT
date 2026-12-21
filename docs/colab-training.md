@@ -46,7 +46,7 @@ On a free plan, or when Google does not report your plan, NAM-BOT gives the GPU 
 
 On a paid plan, an idle GPU kept ready is expected to spend compute units. Set **Keep GPU ready** to 0 if you would rather not.
 
-If the GPU list fails to load, choose **Retry**. Settings also refreshes the list when you reconnect. When only manual GPUs are available, **Automatic** is unavailable. Check the rate before selecting a GPU. Changing the preference during a capacity wait affects the next request. NAM-BOT checks eligibility again after the wait and keeps using a healthy GPU already assigned.
+If the GPU list fails to load or Google offers no eligible GPUs, choose **Retry** to check again. Settings also refreshes the list when you reconnect. **Automatic** is unavailable unless Google offers an eligible standard L4 or T4. Check the rate before selecting a GPU. Changing the preference during a capacity wait affects the next request. NAM-BOT checks eligibility again after the wait and keeps using a healthy GPU already assigned.
 
 If giving a GPU back fails, for example because the connection dropped at that moment, the status says so and NAM-BOT tries again by itself: after 1 minute, then 2, then every 5, and again the next time it starts.
 
@@ -103,7 +103,9 @@ NAM-BOT retries slowly on purpose.
 
 **If NAM-BOT closes during a job:** with **Release the GPU when NAM-BOT closes** on (the default), quitting cancels the job. After a crash, or with that setting off, NAM-BOT reconnects by itself at the next start if the run is still alive. If Google cannot be reached at that moment, NAM-BOT keeps looking for its GPU and reconnects when it finds the run. If nothing has picked the training up within 5 minutes of finding it, NAM-BOT stops it; removing the waiting job from the queue stops it at once. A job you had already told to stop is stopped before NAM-BOT closes, whatever the setting. If Colab already took the GPU back, the job waits in the queue and **Resume Queue** trains it from the start. Colab takes back a GPU nobody is connected to, so reopen soon. See [restart recovery](jobs-system.md#train-on-google-colab).
 
-Reconnecting to an existing training run does not authorize a fresh upload. If your sign-in changed or an older run lacks permission, sign in to the original account and choose **Google Colab** or **Both** under **Training location** to approve restarting it. Resume the queue if it is paused.
+At startup NAM-BOT checks whether the trainer is still running or has finished. It downloads completed results. If the GPU is still there but the trainer stopped without a result, the job waits for **Resume Queue**.
+
+Reconnecting to an existing training run does not authorize a fresh upload. If your sign-in changed or an older run lacks permission, sign in to the original account and choose **Google Colab** or **Both** under **Training location** to approve restarting it. Approval lets an unpaused queue continue immediately. A paused queue still needs **Resume Queue**.
 
 ### Canceling a job
 

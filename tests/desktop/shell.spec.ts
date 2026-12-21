@@ -1443,9 +1443,28 @@ test('Colab GPU options recover after offline startup, Retry and reconnect', asy
     ipcMain.handle('colab:listGpuOptions', () => { throw new Error('Offline') })
   })
   await page.getByText('Set up Colab').click()
+  await expect(page.locator('#colab-gpu')).toHaveCount(0)
   await page.getByRole('button', { name: 'Sign in with Google', exact: true }).click()
   const retry = page.getByRole('button', { name: 'Retry', exact: true })
   await expect(retry).toBeVisible()
+  const auto = page.locator('#colab-gpu option[value="auto"]')
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('colab:listGpuOptions')
+    ipcMain.handle('colab:listGpuOptions', () => [
+      { id: 'auto', label: 'Automatic (unavailable)', eligible: false, computeUnitsPerHour: null }
+    ])
+  })
+  await retry.click()
+  const empty = page.getByText('Google offered no eligible GPUs for a new session.')
+  await expect(empty).toBeVisible()
+  await expect(page.locator('#colab-gpu')).toBeDisabled()
+  await expect(auto).toHaveText('Automatic (unavailable)')
+  await expect(auto).toBeDisabled()
+  for (const [width, height, zoom] of [[1400, 950, 1], [1000, 700, 1], [1000, 700, 1.5]]) {
+    await colabSize(width, height, zoom)
+    await empty.scrollIntoViewIfNeeded()
+    await captureRenderer(info, `empty-gpu-${width}-${zoom}.png`)
+  }
   await app.evaluate(({ ipcMain }) => {
     ipcMain.removeHandler('colab:listGpuOptions')
     ipcMain.handle('colab:listGpuOptions', () => [
@@ -1455,7 +1474,7 @@ test('Colab GPU options recover after offline startup, Retry and reconnect', asy
   })
   await retry.click()
   await expect(retry).toHaveCount(0)
-  const auto = page.locator('#colab-gpu option[value="auto"]')
+  await expect(page.locator('#colab-gpu')).toBeEnabled()
   await expect(auto).toBeDisabled()
   await expect(auto).toHaveText('Automatic (unavailable)')
   await expect(page.locator('#colab-gpu option[value="A100"]')).toBeEnabled()

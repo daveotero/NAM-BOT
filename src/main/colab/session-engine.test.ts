@@ -7,6 +7,12 @@ import { CAPACITY_REFUSAL, FakeClock, FakeColab, QUOTA_REFUSAL } from './testing
 import { createCapturingLogger, createHarness, createRecorder, expectedTrainerLog, Harness, MemoryStateStore, MemoryTokenStore, removeTestFolders, signedInTokens } from './testing/harness'
 
 const MINUTE = 60_000
+const lateRefusals = [
+  { code: 9, message: 'No capacity', kind: 'capacity' },
+  { code: 9, message: 'Quota exhausted', kind: 'quota' },
+  { code: 8, message: 'Rate limit', kind: 'rate-limit' },
+  { code: 9, message: 'DENYLISTED', kind: 'blocked' }
+]
 
 afterEach(() => {
   removeTestFolders()
@@ -29,6 +35,24 @@ describe('running a job', () => {
     expect((await h.clock.runUntil(run.promise)).gpu).toBe('T4')
     expect(h.world.createRequests.map(request => request.accelerator)).toEqual(['L4', 'T4'])
     expect(createTimes(h)).toEqual([0, 15 * MINUTE])
+  })
+
+  it('distinguishes the signed-out placeholder from an empty signed-in GPU list', async () => {
+    const h = createHarness({ signedIn: false })
+    h.world.specs = []
+    expect(await h.engine.listGpuOptions()).toEqual([
+      { id: 'auto', label: 'Automatic (recommended)', eligible: true, computeUnitsPerHour: null }
+    ])
+    expect(h.world.apiCalls).toBe(0)
+    const signIn = h.engine.signIn()
+    await h.clock.flush()
+    h.fakeAuth.completeSignIn('user@example.test')
+    await signIn
+    expect(await h.engine.listGpuOptions()).toEqual([
+      { id: 'auto', label: 'Automatic (unavailable)', eligible: false, computeUnitsPerHour: null }
+    ])
+    expect((await h.clock.runUntil(h.start('empty').promise)).message).toContain('No eligible Colab GPU')
+    expect(h.world.createRequests).toHaveLength(0)
   })
 
   it('reports an offline GPU list, then recovers with only a manual GPU eligible', async () => {
@@ -277,6 +301,47 @@ describe('running a job', () => {
 })
 
 describe('waiting in line for a GPU', () => {
+  it.each(lateRefusals)('honors a reconciled $kind refusal after polling fails during an active job', async ({ code, message, kind }) => {
+    const h = createHarness()
+    const { clock, world, stateStore, engine } = h
+    world.paidAccount()
+    const start = clock.now()
+    const submissions: number[] = []
+    const create = world.api.createRuntimeAndWait
+    world.api.createRuntimeAndWait = async (spec, options) => {
+      const beforeSubmit = (): void => {
+        options?.beforeSubmit?.()
+        submissions.push(clock.now() - start)
+      }
+      if (submissions.length) return create(spec, { ...options, beforeSubmit })
+      beforeSubmit()
+      const name = 'operations/accepted'
+      options?.onOperation?.({ name, done: false, error: null, response: null })
+      world.operations.set(name, { name, done: true, error: { code, message, details: [] }, response: null })
+      throw new TypeError('fetch failed')
+    }
+    const run = h.start('active')
+    await clock.flush()
+    const state = parseState(stateStore.serialized)
+    expect(state.pendingCreate).toBeNull()
+    expect(submissions).toEqual([0])
+    if (kind === 'blocked') {
+      expect(state.blockedAt).toBe(new Date(start).toISOString())
+      expect((await clock.runUntil(run.promise)).message).toContain('blocked')
+      await clock.advance(60 * MINUTE)
+      expect(submissions).toEqual([0])
+      expect(world.uploads).toHaveLength(0)
+      return
+    }
+    expect(state.refusal).toMatchObject({ kind, attempt: 1, retryAt: start + 15 * MINUTE })
+    expect(engine.getStatus().phase).toBe('waiting-for-capacity')
+    await clock.advance(15 * MINUTE - 1)
+    expect(submissions).toEqual([0])
+    await clock.advance(1)
+    expect(submissions).toEqual([0, 15 * MINUTE])
+    expect((await clock.runUntil(run.promise)).outcome).toBe('completed')
+  })
+
   it('retries 15 minutes apart, says why it waits and when it asks again', async () => {
     const harness = createHarness()
     harness.world.refuse(QUOTA_REFUSAL, 2)
@@ -935,7 +1000,7 @@ describe('app restart', () => {
     expect(h.world.uploads).toHaveLength(0)
   })
 
-  it.each(['alive', 'lost', 'paused', 'legacy'])('only follows an existing run during startup recovery: %s', async scenario => {
+  it.each(['alive', 'lost', 'paused', 'legacy', 'dead kernel'])('only follows an existing run during startup recovery: %s', async scenario => {
     const clock = new FakeClock()
     const world = new FakeColab(clock)
     world.totalEpochs = 60
@@ -953,18 +1018,22 @@ describe('app restart', () => {
 
     // The app is closed for two minutes; Colab keeps training.
     await clock.advance(2 * MINUTE)
+    if (scenario === 'dead kernel') world.killKernels()
     const second = createHarness({ clock, world, stateStore, tokenStore, root: first.root, settings: { releaseOnQuit: false } })
     expect(await second.engine.getResumableJobs()).toEqual(['job-1'])
     const uploads = [...world.uploads]
     const vanished = scenario === 'lost' || scenario === 'paused'
     if (vanished) world.reclaim()
-    const uploadSignedInAt = scenario === 'paused' ? tokenStore.tokens?.obtainedAt
+    const uploadSignedInAt = scenario === 'paused' || scenario === 'dead kernel' ? tokenStore.tokens?.obtainedAt
       : scenario === 'legacy' ? undefined : 'previous-sign-in'
     const again = second.start('job-1', { resumePending: true, reattachOnly: true, uploadSignedInAt })
     const result = await clock.runUntil(again.promise)
 
-    if (vanished) {
-      expect(result.outcome).toBe(scenario === 'paused' ? 'needs-resume' : 'needs-approval')
+    if (vanished || scenario === 'dead kernel') {
+      expect(result.outcome).toBe(scenario === 'lost' ? 'needs-approval' : 'needs-resume')
+      expect(again.recorder.started).toEqual([])
+      expect(again.recorder.restarts).toEqual([])
+      expect(world.cells.filter(cell => cell.kind === 'training')).toHaveLength(1)
       expect(world.createRequests).toHaveLength(1)
       expect(world.uploads).toEqual(uploads)
       return
@@ -991,9 +1060,11 @@ describe('app restart', () => {
     await clock.advance(3 * MINUTE)
 
     const second = createHarness({ clock, world, stateStore, root: first.root, settings: { releaseOnQuit: false } })
-    const again = second.start('job-1')
+    const again = second.start('job-1', { resumePending: true, reattachOnly: true })
     const result = await clock.runUntil(again.promise)
     expect(result.outcome).toBe('completed')
+    expect(again.recorder.started).toEqual([{ resumed: true, gpu: 'T4' }])
+    expect(world.cells.filter(cell => cell.kind === 'training')).toHaveLength(1)
     expect(result.exitCode).toBe(0)
     expect(run.recorder.terminal + again.recorder.terminal).toBe(expectedTrainerLog(10))
     expect(result.downloadedFiles.some((file) => file.localPath.endsWith('model.nam'))).toBe(true)
@@ -1273,12 +1344,7 @@ describe('canceling', () => {
     expect(h.engine.getStatus().cleanupPending).toBeFalsy()
   })
 
-  it.each([
-    { code: 9, message: 'No capacity', kind: 'capacity' },
-    { code: 9, message: 'Quota exhausted', kind: 'quota' },
-    { code: 8, message: 'Rate limit', kind: 'rate-limit' },
-    { code: 9, message: 'DENYLISTED', kind: 'blocked' }
-  ])('remembers a late $kind refusal across restart', async ({ code, message, kind }) => {
+  it.each(lateRefusals)('remembers a late $kind refusal across restart', async ({ code, message, kind }) => {
     const harness = createHarness()
     const { clock, world, engine, stateStore } = harness
     const create = world.api.createRuntimeAndWait

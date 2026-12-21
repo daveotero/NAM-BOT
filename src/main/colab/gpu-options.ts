@@ -31,15 +31,18 @@ function unitsPerHour(key: ColabRuntimeSpecKey, tier: ColabTier): number | null 
   return MEASURED_UNITS_PER_HOUR[key.accelerator.toUpperCase()] ?? null
 }
 
-/** Automatic first, then the individual GPUs Colab lists. */
-export function buildGpuOptions(specs: ColabRuntimeSpec[], tier: ColabTier): ColabGpuOption[] {
+/** Null is the signed-out placeholder. An empty response means Google offered no GPUs. */
+export function buildGpuOptions(specs: ColabRuntimeSpec[] | null, tier: ColabTier): ColabGpuOption[] {
+  if (specs === null) {
+    return [{ id: AUTO_GPU_ID, label: 'Automatic (recommended)', computeUnitsPerHour: null, eligible: true }]
+  }
   const gpus = specs.filter((spec) => spec.key.variant === 'VARIANT_GPU').sort((a, b) => rank(a.key) - rank(b.key))
   const [recommended] = resolveGpuCandidates(specs, AUTO_GPU_ID)
   const auto: ColabGpuOption = {
     id: AUTO_GPU_ID,
-    label: 'Automatic (recommended)',
+    label: recommended ? 'Automatic (recommended)' : 'Automatic (unavailable)',
     computeUnitsPerHour: recommended ? unitsPerHour(recommended, tier) : null,
-    eligible: Boolean(recommended) || specs.length === 0
+    eligible: Boolean(recommended)
   }
   const seen = new Set<string>()
   const options: ColabGpuOption[] = [auto]
