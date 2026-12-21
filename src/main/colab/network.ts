@@ -46,7 +46,7 @@ export async function withTimeout<T>(what: string, timeoutMs: number, run: (sign
 /** fetch with a time limit that also covers the body, which is returned fully read. */
 export async function fetchBuffered(url: string, init: RequestInit | undefined, timeoutMs: number, what: string): Promise<BufferedResponse> {
   return await withTimeout(what, timeoutMs, async (signal) => {
-    const response = await fetch(url, { ...init, signal })
+    const response = await fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal })
     return { status: response.status, ok: response.ok, bytes: Buffer.from(await response.arrayBuffer()) }
   })
 }

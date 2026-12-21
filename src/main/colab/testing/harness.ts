@@ -94,7 +94,10 @@ export function createFakeAuth(clock: FakeClock): FakeAuth {
         fake.authorizeCalls += 1
         args.onAuthUrl('https://accounts.google.com/o/oauth2/v2/auth?fake=1')
         return new Promise<StoredTokens>((resolve, reject) => {
-          resolveSignIn = resolve
+          resolveSignIn = (tokens): void => {
+            if (!args.signal.aborted) args.onGranted(tokens)
+            resolve(tokens)
+          }
           rejectSignIn = reject
           args.signal.addEventListener('abort', () => {
             const error = new Error('Google sign-in was canceled')

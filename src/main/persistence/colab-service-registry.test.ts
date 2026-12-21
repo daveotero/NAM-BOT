@@ -69,6 +69,7 @@ function createFakeService(): ColabTrainingService {
 function createCustomSettings(): ColabSettings {
   return {
     enabled: true,
+    trainingLocation: 'colab',
     preferredGpu: 'fake-gpu',
     keepWarmMinutes: 25,
     maxQueueWaitMinutes: 90,

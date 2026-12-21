@@ -61,16 +61,18 @@ Jobs history and the queue are saved automatically. For what happens to waiting 
 
 ## Google Colab (in development)
 
-*Not in a released version yet.* The **Google Colab** section signs you in to Google and sets how NAM-BOT manages a Colab GPU. Everything below the account appears once you are signed in. A line under the account says what your plan gives, and paid plans also see the measured compute-unit rate under **GPU** when it is known.
+Under **Google Colab**, **Training location** controls the entire queue. The status bar changes the same saved setting. Waiting jobs follow it immediately; running jobs finish where they started. A paused queue stays paused. Signing in leaves your choice unchanged. If you sign out, a check mark identifies a saved Colab choice while it is disabled.
+
+The section also shows your account and plan. Paid plans show estimated compute units per hour when known. Use the information button beside the rate for balance help. A GPU kept ready while idle continues to spend units.
 
 | Setting | Default |
 | --- | --- |
 | Google account: **Sign in with Google** or **Sign Out** | Signed out |
-| **Enable training on Google Colab** | Off; signing in turns it on |
-| **GPU** | Automatic |
+| **Training location** | Starts at **This computer**. Choose **Google Colab** for cloud training or **Both** for the next available location. NAM-BOT asks before making existing local jobs eligible to upload audio to Google and use paid compute units. |
+| **GPU** | Automatic (recommended). NAM-BOT tries standard L4 first whenever Google lists it as eligible, then standard T4 when available. A healthy GPU stays in use. |
 | **Keep GPU ready (min)**, 0 to 120, paid plans only | 10; disabled on free or unknown plans, which release the GPU when the queue is empty |
 | **Wait for a GPU (min)**, 0 waits as long as it takes | 0 |
 | **Train on this computer instead** when the wait runs out or the account is blocked | Off; needs a maximum wait |
 | **Release the GPU when NAM-BOT closes** | On; off lets a job that is training carry on after closing. A GPU with nothing training on it is always given back |
 
-See [Train on Google Colab](colab-training.md#settings) for what each one does and what it can cost you.
+If the GPU list fails to load, select **Retry** or reopen Settings when connected. **Automatic** needs an eligible L4 or T4. A GPU change while waiting applies to the next allocation request. See [Train on Google Colab](colab-training.md#settings) for details and costs.

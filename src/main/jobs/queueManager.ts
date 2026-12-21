@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmdirSync,
   rmSync,
@@ -45,7 +46,6 @@ import {
   defaultJobSpec,
   isA2TrainingPreset,
   normalizeJobSpec,
-  normalizeJobTrainingTarget,
   TrainingPresetFile
 } from '../types/jobs'
 import { AppSettings } from '../types'
@@ -65,13 +65,15 @@ import { selectOutputRunDirectory } from './runDirectoryResolver'
 import { TRAINING_METRICS_FILENAME } from '../backend/training-metrics-script'
 import { EsrHistoryReader, normalizeEsrHistory } from './esr-history'
 import { buildBackendSettingsKey } from '../../shared/backend-settings'
-import { getPlannedJobEpochLimit, getEffectiveJobLatency, normalizeTrainingPreset, type QueueControlState } from '../../shared/training'
+import { canRouteTraining, getPlannedJobEpochLimit, getEffectiveJobLatency, needsUploadApproval, normalizeTrainingPreset, type QueueControlState, type TrainingLocationChange, type JobTrainingTarget } from '../../shared/training'
+import { accountFingerprint } from '../colab/account-identity'
 import { requestTrainingControl } from './training-control'
 import { convergenceCompletionLabel, normalizeConvergenceStatus, normalizeStoppingPolicyForTraining } from '../../shared/convergence'
 import { TrainingStatisticsStore } from '../persistence/trainingStatisticsStore'
 import type { TrainingStatistics } from '../../shared/training-statistics'
 import { buildModelFilename, sanitizeFilenameStem } from '../../shared/model-filename'
-import { getColabService, getColabSettings } from '../persistence/colab-service-registry'
+import { getColabService, getColabSettings, isColabSigningOut, setColabSettings } from '../persistence/colab-service-registry'
+import { saveColabSettings } from '../persistence/colab-settings-store'
 import { COLAB_RESUME_DIR } from '../types/colab'
 import type {
   ColabJobHandlers,
@@ -79,6 +81,7 @@ import type {
   ColabJobResult,
   ColabLatencyAnalysis,
   ColabSessionStatus,
+  ColabSettings,
   ColabTrainingService
 } from '../types/colab'
 import {
@@ -86,7 +89,6 @@ import {
   COLAB_GPU_UNAVAILABLE_CATEGORY,
   COLAB_RELEASED_CATEGORY,
   COLAB_RESUME_CATEGORY,
-  COLAB_UNAVAILABLE_CATEGORY,
   COLAB_WAITING_CATEGORY,
   applyColabStatus,
   buildColabRunFolderName,
@@ -135,8 +137,11 @@ const COLAB_STOP_GRACE_MS = 30_000
 /** One hand-off of a job to the Colab service, from asking for a GPU to the final result. */
 interface ColabAttempt {
   runtime: JobRuntimeState
+  cancel: AbortController
+  localReady?: AbortController
   /** The job left the queue (unqueued or removed) while Colab was still looking for a GPU. */
   abandoned: boolean
+  rerouting?: boolean
   /** Lets the lane stop waiting for the service after a force stop or an abandoned wait. */
   release: () => void
   released: Promise<void>
@@ -236,7 +241,9 @@ function getPresetLockedLatencySamples(preset: TrainingPresetFile): number | nul
 }
 
 function cloneJobSpec(jobSpec: JobSpec): JobSpec {
-  return JSON.parse(JSON.stringify(jobSpec)) as JobSpec
+  const recipe = structuredClone(jobSpec)
+  delete recipe.trainingTarget
+  return recipe
 }
 
 function resolveWorkspaceRoot(settings: AppSettings | null): string {
@@ -269,6 +276,8 @@ function normalizePersistedJobSpec(value: unknown, fallbackId: string, fallbackN
   return {
     ...fallback,
     ...normalized,
+    ...(candidate.trainingTarget === 'colab' || candidate.trainingTarget === 'local' || candidate.trainingTarget === 'both'
+      ? { trainingTarget: candidate.trainingTarget } : {}),
     id: typeof candidate.id === 'string' ? candidate.id : fallback.id,
     name: typeof candidate.name === 'string' ? candidate.name : normalized.name,
     outputRootDir: typeof candidate.outputRootDir === 'string' ? candidate.outputRootDir : fallback.outputRootDir
@@ -538,9 +547,23 @@ function parseCheckpointFile(
   return null
 }
 
-function getArtifactFingerprint(filePath: string): string {
-  const stats = statSync(filePath)
-  return `${stats.mtimeMs}:${stats.size}`
+interface ArtifactIdentity {
+  key: string
+  fingerprint: string
+  modifiedAt: number
+}
+
+/** Follow directory links and retain the full file ID even on 64-bit volumes. */
+function artifactIdentity(filePath: string): ArtifactIdentity {
+  const stats = statSync(filePath, { bigint: true })
+  const key = stats.ino ? `${stats.dev}:${stats.ino}` : realpathSync.native(filePath)
+  return { key, fingerprint: `${stats.mtimeNs}:${stats.size}`, modifiedAt: Number(stats.mtimeMs) }
+}
+
+function samePhysicalPath(left: string, right: string): boolean {
+  if (resolve(left) === resolve(right)) return true
+  if (!existsSync(left) || !existsSync(right)) return false
+  return artifactIdentity(left).key === artifactIdentity(right).key
 }
 
 function isTrainingArtifactPath(filePath: string): boolean {
@@ -558,7 +581,8 @@ function snapshotTrainingArtifacts(outputRootDirectory: string): Map<string, str
       continue
     }
     try {
-      snapshot.set(filePath, getArtifactFingerprint(filePath))
+      const { key, fingerprint } = artifactIdentity(filePath)
+      snapshot.set(key, fingerprint)
     } catch (error) {
       log.warn('Failed to snapshot pre-existing training artifact:', filePath, error)
     }
@@ -575,7 +599,8 @@ function readPackedBestSubmodels(
   }
 
   try {
-    if (artifactBaseline?.get(metadataPath) === getArtifactFingerprint(metadataPath)) {
+    const { key, fingerprint } = artifactIdentity(metadataPath)
+    if (artifactBaseline?.get(key) === fingerprint) {
       return []
     }
 
@@ -656,17 +681,15 @@ function walkTrainingArtifacts(rootDir: string, depth: number): string[] {
   for (const entry of entries) {
     const fullPath = join(rootDir, entry.name)
     if (entry.isDirectory()) {
-      if (entry.name === 'training-controls') continue
+      // A local trainer may write directly into the shared root. A concurrent
+      // Colab download beneath it belongs exclusively to the remote job.
+      if (entry.name === 'training-controls' || /^\d{4}(?:-\d{2}){5}-colab(?: - \d+)?$/i.test(entry.name)) continue
       files.push(...walkTrainingArtifacts(fullPath, depth - 1))
       continue
     }
     files.push(fullPath)
   }
   return files
-}
-
-function getFileModifiedAt(filePath: string): number {
-  return statSync(filePath).mtimeMs
 }
 
 function buildCheckpointSummary(
@@ -684,10 +707,11 @@ function buildCheckpointSummary(
   const startedAtMs = startedAt ? Date.parse(startedAt) : 0
   const files = walkTrainingArtifacts(outputRunDirectory, 4).filter((filePath) => {
     try {
-      if (artifactBaseline?.get(filePath) === getArtifactFingerprint(filePath)) {
+      const { key, fingerprint, modifiedAt } = artifactIdentity(filePath)
+      if (artifactBaseline?.get(key) === fingerprint) {
         return false
       }
-      return getFileModifiedAt(filePath) >= startedAtMs - 15_000
+      return modifiedAt >= startedAtMs - 15_000
     } catch (error) {
       log.warn('Failed to stat training artifact:', filePath, error)
       return false
@@ -1015,7 +1039,12 @@ function normalizeRuntimeState(value: unknown): JobRuntimeState | null {
       : [],
     errorCategory: typeof candidate.errorCategory === 'string' ? candidate.errorCategory : null,
     // Records saved before Colab training existed have neither field and are local runs.
-    ...(candidate.trainingTarget === 'colab' || candidate.trainingTarget === 'local' ? { trainingTarget: candidate.trainingTarget } : {}),
+    ...(candidate.trainingTarget === 'colab' || candidate.trainingTarget === 'local' || candidate.trainingTarget === 'both' ? { trainingTarget: candidate.trainingTarget } : {}),
+    ...(typeof candidate.uploadSignedInAt === 'string' ? { uploadSignedInAt: candidate.uploadSignedInAt }
+      : typeof candidate.bothSignedInAt === 'string' ? { uploadSignedInAt: candidate.bothSignedInAt } : {}),
+    ...(candidate.localPreflight === true ? { localPreflight: true } : {}),
+    ...(typeof candidate.remoteAccount === 'string' ? { remoteAccount: candidate.remoteAccount } : {}),
+    ...(candidate.awaitingColabRelease === true ? { awaitingColabRelease: true } : {}),
     ...(isRecord(candidate.colab) ? { colab: normalizeColabState(candidate.colab) } : {}),
     frozenPreset: isRecord(candidate.frozenPreset) ? normalizeTrainingPreset(candidate.frozenPreset) : undefined,
     completionWarnings: Array.isArray(candidate.completionWarnings)
@@ -1039,6 +1068,7 @@ export class QueueManager extends EventEmitter {
   private progressBroadcastTimers: Map<string, NodeJS.Timeout> = new Map()
   private progressPersistenceTimer: NodeJS.Timeout | null = null
   private knownNamVersion: KnownNamVersion | null = null
+  private bothProbe: Promise<void> | null = null
   private controlState: QueueControlState = { pauseReason: null }
   private unconfirmedController: TrainingProcessController | null = null
   private shuttingDown = false
@@ -1049,6 +1079,9 @@ export class QueueManager extends EventEmitter {
   private colabJob: JobRuntimeState | null = null
   private colabAttempt: ColabAttempt | null = null
   private colabLaneRunning = false
+  private dispatchEnabled = false
+  private stopLocationWatch: (() => void) | null = null
+  private redirectLocal = false
   private colabOutputPollTimer: NodeJS.Timeout | null = null
   private colabEsrHistoryReader: EsrHistoryReader | null = null
   /** Local-lane runs started for jobs that fell back from Colab; startQueue waits for them too. */
@@ -1292,14 +1325,22 @@ export class QueueManager extends EventEmitter {
     }
 
     const targetPath = join(outputAudioDirectory, basename(sourcePath))
-    if (sourcePath.toLowerCase() === targetPath.toLowerCase()) {
-      runtime.publishedModelPath = sourcePath
-      return
-    }
-
-    const destinationPath = buildUniqueSiblingPath(targetPath)
     try {
+      if (samePhysicalPath(sourcePath, targetPath)) {
+        runtime.publishedModelPath = sourcePath
+        return
+      }
+      const local = this.currentJob
+      const sharesLocalRoot = local && local !== runtime && local.outputRootDir &&
+        samePhysicalPath(outputAudioDirectory, local.outputRootDir)
+      const conflicts = sharesLocalRoot && (basename(targetPath).toLowerCase() === 'model.nam' ||
+        buildPublishedModelPath(local, targetPath).toLowerCase() === targetPath.toLowerCase())
+      const destinationPath = buildUniqueSiblingPath(conflicts ? targetPath.replace(/\.nam$/i, ' - Colab.nam') : targetPath)
       copyFileSync(sourcePath, destinationPath)
+      if (local && local !== runtime) {
+        const { key, fingerprint } = artifactIdentity(destinationPath)
+        this.artifactBaselines.get(local.jobId)?.set(key, fingerprint)
+      }
       runtime.publishedModelPath = destinationPath
       this.appendUserMessage(runtime, `Final model copied to output audio folder: ${destinationPath}`)
     } catch (error) {
@@ -1359,7 +1400,20 @@ export class QueueManager extends EventEmitter {
 
   private recoverInterruptedQueue(): void {
     let changed = false
+    const allocationOwner = getColabService()?.getStatus().pendingAllocationJobId
     for (const runtime of this.queue) {
+      if (runtime.jobId === allocationOwner && canRouteTraining(runtime)) {
+        runtime.awaitingColabRelease = true
+        changed = true
+      }
+      if (runtime.localPreflight && canRouteTraining(runtime)) {
+        delete runtime.localPreflight
+        runtime.startedAt = undefined
+        runtime.status = 'queued'
+        runtime.terminalLogPath = null
+        runtime.workspaceDirectory = null
+        changed = true
+      }
       if (runtime.status === 'validating') {
         runtime.status = 'queued'
         changed = true
@@ -1376,8 +1430,27 @@ export class QueueManager extends EventEmitter {
         }
         changed = true
       }
+      if ((runtime.status === 'queued' || ACTIVE_JOB_STATUSES.includes(runtime.status)) &&
+        (runtime.colab?.resumePending || runtime.errorCategory === COLAB_RESUME_CATEGORY ||
+          (!runtime.colab?.fallback && (runtime.colab?.gpu || runtime.colab?.restartCount ||
+            (runtime.colab?.phase && isColabAssignedPhase(runtime.colab.phase)))))) runtime.trainingTarget = 'colab'
       if (getRuntimeTrainingTarget(runtime) === 'colab' && this.recoverInterruptedColabJob(runtime)) {
         changed = true
+      }
+      if (canRouteTraining(runtime)) {
+        if (runtime.colab?.fallback) {
+          runtime.trainingTarget = 'local'
+          delete runtime.uploadSignedInAt
+          delete runtime.remoteAccount
+          changed = true
+          continue
+        }
+        const target = getColabSettings().trainingLocation
+        if (target === 'local') delete runtime.uploadSignedInAt
+        if (runtime.trainingTarget !== target || runtime.colab?.waitingForGpu) {
+          this.routeWaitingJob(runtime, target)
+          changed = true
+        }
         continue
       }
       if (ACTIVE_JOB_STATUSES.includes(runtime.status)) {
@@ -1403,9 +1476,20 @@ export class QueueManager extends EventEmitter {
    */
   private recoverInterruptedColabJob(runtime: JobRuntimeState): boolean {
     if (runtime.status === 'queued') {
-      if (runtime.errorCategory !== COLAB_WAITING_CATEGORY && !runtime.colab?.waitingForGpu) return false
-      // It was waiting for a GPU; it simply waits in the queue again.
-      const resumePending = runtime.colab?.resumePending === true
+      const assigned = runtime.startedAt || runtime.colab?.gpu || runtime.colab?.restartCount || runtime.currentEpoch
+        || (runtime.colab?.phase && isColabAssignedPhase(runtime.colab.phase))
+      const resumePending = runtime.colab?.resumePending === true || runtime.errorCategory === COLAB_RESUME_CATEGORY || Boolean(assigned)
+      // A clean quit can clear the wait flags, and a crash can precede setting
+      // them. A lane claim alone is not a GPU assignment.
+      if (!resumePending) {
+        if (this.colabAttempt?.runtime === runtime) this.discardUnusedColabWorkspace(runtime)
+        const status = getColabService()?.getStatus()
+        if (status?.cleanupPending || status?.pendingAllocationJobId === runtime.jobId) runtime.awaitingColabRelease = true
+        this.routeWaitingJob(runtime, getColabSettings().trainingLocation)
+        return true
+      }
+      if (runtime.errorCategory !== COLAB_WAITING_CATEGORY && !runtime.colab?.waitingForGpu
+        && !(resumePending && !runtime.colab?.resumePending)) return false
       runtime.errorCategory = resumePending ? COLAB_RESUME_CATEGORY : null
       runtime.colab = { ...createColabState(runtime.colab), ...(resumePending ? { resumePending } : {}) }
       runtime.logSummary = {
@@ -1449,8 +1533,8 @@ export class QueueManager extends EventEmitter {
   }
 
   /** Compact JSON: the queue can carry long ESR histories. Routine saves skip the .bak copy. */
-  private saveQueue(options: { backup?: boolean } = {}): void {
-    atomicWriteFileSync(queuePath, JSON.stringify(this.queue), { backup: options.backup ?? true, isValidBackup: isJsonText })
+  private saveQueue(options: { backup?: boolean; entries?: JobRuntimeState[] } = {}): void {
+    atomicWriteFileSync(queuePath, JSON.stringify(options.entries ?? this.queue), { backup: options.backup ?? true, isValidBackup: isJsonText })
     this.recordTrainingStatistics()
   }
 
@@ -1962,6 +2046,8 @@ export class QueueManager extends EventEmitter {
     const hasBlockedA2Jobs = this.queue.some((runtime) => runtime.errorCategory === 'a2_diagnostics_pending')
     if (hasBlockedA2Jobs && version) {
       void this.startQueue()
+    } else if (version && getColabSettings().trainingLocation === 'both' && this.queue.some(canRouteTraining)) {
+      this.wakeDispatch()
     }
   }
 
@@ -2009,14 +2095,13 @@ export class QueueManager extends EventEmitter {
     }
   }
 
-  async validateJobCanTrain(jobSpec: JobSpec): Promise<void> {
+  async validateJobCanTrain(jobSpec: JobSpec, uploadSignedInAt?: string): Promise<void> {
     if (!this.settings) {
       throw new Error('Cannot validate training requirements because settings are not loaded.')
     }
 
-    if (normalizeJobTrainingTarget(jobSpec.trainingTarget) === 'colab') {
-      // Colab installs its own NAM, so the local environment's version does not matter here.
-      this.assertColabCanTrain()
+    if (getColabSettings().trainingLocation !== 'local') {
+      this.assertUploadConsent(uploadSignedInAt)
       return
     }
 
@@ -2034,13 +2119,108 @@ export class QueueManager extends EventEmitter {
   private assertColabCanTrain(): void {
     const service = getColabService()
     if (!service) {
-      throw new Error('Colab training is not available in this copy of NAM-BOT. Change the job to train on this computer.')
+      throw new Error('Colab training is not available in this copy of NAM-BOT. Choose This computer.')
     }
     if (!getColabSettings().enabled) {
-      throw new Error('Colab training is turned off. Turn it on in Settings, or change the job to train on this computer.')
+      throw new Error('Colab training is turned off. Restore it in Settings, or choose This computer.')
     }
-    if (service.getAuthState().status !== 'signed-in') {
-      throw new Error('Sign in to Google in Settings before queueing a Colab job, or change the job to train on this computer.')
+    if (isColabSigningOut() || service.getAuthState().status !== 'signed-in') {
+      throw new Error('Sign in to Google in Settings before queueing, or choose This computer.')
+    }
+  }
+
+  private hasUploadConsent(signedInAt?: string): boolean {
+    const auth = getColabService()?.getAuthState()
+    return !isColabSigningOut() && Boolean(signedInAt) && getColabSettings().enabled && auth?.status === 'signed-in' && auth.account.signedInAt === signedInAt
+  }
+
+  private assertUploadConsent(signedInAt?: string): void {
+    this.assertColabCanTrain()
+    if (!this.hasUploadConsent(signedInAt)) {
+      throw new Error('Confirm the possible audio upload and compute unit charges with the current Google sign-in.')
+    }
+  }
+
+  private routeWaitingJob(runtime: JobRuntimeState, target: JobTrainingTarget): void {
+    runtime.trainingTarget = target
+    runtime.remoteAccount = undefined
+    runtime.colab = undefined
+    runtime.errorCategory = null
+    runtime.outputRootDir = runtime.frozenJob.outputRootDir
+    runtime.logSummary = { latestTerminalLine: null, latestStructuredLine: runtime.awaitingColabRelease
+      ? 'Waiting for Google to confirm GPU release' : 'Waiting in queue' }
+  }
+
+  /** Validate the entire change before touching either persistence or a live attempt. */
+  changeTrainingLocation(change: TrainingLocationChange): ColabSettings {
+    const settings = getColabSettings()
+    const target = change.location
+    if (settings.trainingLocation !== change.previous || !['local', 'colab', 'both'].includes(target)) {
+      throw new Error('Training location changed. Check the selection and try again.')
+    }
+    const waiting = this.queue.filter(job => canRouteTraining(job) || (target !== 'local' &&
+      this.isResumePendingColabJob(job) && needsUploadApproval(job, change.previous, change.signedInAt)))
+    if (target !== 'local') {
+      this.assertUploadConsent(change.signedInAt)
+      const approved = new Set(change.approvedJobIds)
+      if (waiting.some(job => needsUploadApproval(job, change.previous, change.signedInAt) && !approved.has(job.jobId))) {
+        throw new Error('The queue changed. Confirm the upload for all waiting jobs and try again.')
+      }
+      if (waiting.some(job => job.colab?.resumePending && job.remoteAccount && !this.canResumeAccount(job))) {
+        throw new Error('Sign in with the original Google account to restart the interrupted Colab job.')
+      }
+    }
+    // Stage changes without touching the live objects captured by callbacks. In
+    // particular, cancellation cannot be rolled back after a failed disk write.
+    const changes = new Map<JobRuntimeState, JobRuntimeState>()
+    for (const runtime of waiting) {
+      const next = { ...runtime, uploadSignedInAt: target === 'local' ? undefined : change.signedInAt }
+      if (runtime === this.colabAttempt?.runtime) {
+        if (target === 'local') next.awaitingColabRelease = true
+      } else if (runtime !== this.currentJob && !runtime.colab?.resumePending) {
+        this.routeWaitingJob(next, target)
+      }
+      changes.set(runtime, next)
+    }
+    const saved = saveColabSettings({ ...settings, trainingLocation: target })
+    try {
+      if (changes.size) this.saveQueue({ entries: this.queue.map(job => changes.get(job) ?? job) })
+    } catch (error) {
+      saveColabSettings(settings)
+      throw error
+    }
+    setColabSettings(saved)
+    for (const [runtime, next] of changes) {
+      Object.assign(runtime, next)
+      if (runtime === this.currentJob) {
+        if (target === 'colab' || (target === 'both' && runtime.status === 'queued' && !this.canTrainBothLocally(runtime))) {
+          this.redirectLocal = true
+          this.activePreparationAbortController?.abort()
+        }
+      } else if (this.colabAttempt?.runtime === runtime) {
+        if (target === 'local') this.redirectColab(this.colabAttempt)
+      }
+    }
+    getColabService()?.updateSettings(saved)
+    if (changes.size) this.emit('queueUpdated', this.getQueue())
+    // Startup reattachment runs outside normal dispatch. Once a verified run
+    // loses its GPU, explicit approval can resume it unless the queue is paused.
+    if (!this.controlState.pauseReason && target !== 'local' && waiting.some(job => this.isResumePendingColabJob(job))) {
+      this.dispatchEnabled = true
+    }
+    this.wakeDispatch()
+    return saved
+  }
+
+  private redirectColab(attempt: ColabAttempt): void {
+    attempt.rerouting = true
+    attempt.runtime.awaitingColabRelease = true
+    attempt.cancel.abort()
+  }
+
+  private wakeDispatch(): void {
+    if (this.dispatchEnabled && !this.controlState.pauseReason && !this.shuttingDown) {
+      void this.startQueue().catch((error: unknown) => log.error('Could not schedule queued jobs:', error))
     }
   }
 
@@ -2086,16 +2266,18 @@ export class QueueManager extends EventEmitter {
     void this.startQueue().catch((error: unknown) => log.error('Queue resume failed:', error))
   }
 
-  private createQueuedRuntime(jobSpec: JobSpec, presetSnapshot?: TrainingPresetFile): JobRuntimeState {
+  private createQueuedRuntime(jobSpec: JobSpec, presetSnapshot?: TrainingPresetFile, uploadSignedInAt?: string): JobRuntimeState {
     const frozenPreset = structuredClone(presetSnapshot ?? getTrainingPresetById(jobSpec.presetId))
     const plannedEpochs = getPlannedJobEpochLimit(jobSpec, frozenPreset)
-    const trainingTarget = normalizeJobTrainingTarget(jobSpec.trainingTarget)
+    const trainingTarget = getColabSettings().trainingLocation
+    if (trainingTarget !== 'local') this.assertUploadConsent(uploadSignedInAt)
     return {
       jobId: jobSpec.id,
       jobName: jobSpec.name,
       status: 'queued',
       pid: null,
       trainingTarget,
+      ...(trainingTarget !== 'local' ? { uploadSignedInAt: uploadSignedInAt } : {}),
       ...(trainingTarget === 'colab' ? { colab: createColabState() } : {}),
       frozenJob: { ...cloneJobSpec(jobSpec), stopping: normalizeStoppingPolicyForTraining(jobSpec.stopping) },
       frozenPreset,
@@ -2128,8 +2310,8 @@ export class QueueManager extends EventEmitter {
     }
   }
 
-  addToQueue(jobSpec: JobSpec, presetSnapshot?: TrainingPresetFile): JobRuntimeState {
-    const runtime = this.createQueuedRuntime(jobSpec, presetSnapshot)
+  addToQueue(jobSpec: JobSpec, presetSnapshot?: TrainingPresetFile, uploadSignedInAt?: string): JobRuntimeState {
+    const runtime = this.createQueuedRuntime(jobSpec, presetSnapshot, uploadSignedInAt)
     this.queue.push(runtime)
     try {
       this.emitQueueUpdate()
@@ -2141,8 +2323,8 @@ export class QueueManager extends EventEmitter {
     return runtime
   }
 
-  addManyToQueue(jobSpecs: JobSpec[]): JobRuntimeState[] {
-    const runtimes = jobSpecs.map((jobSpec) => this.createQueuedRuntime(jobSpec))
+  addManyToQueue(jobSpecs: JobSpec[], uploadSignedInAt?: string): JobRuntimeState[] {
+    const runtimes = jobSpecs.map((jobSpec) => this.createQueuedRuntime(jobSpec, undefined, uploadSignedInAt))
     const previousQueue = this.queue
     this.queue = [...previousQueue, ...runtimes]
     try {
@@ -2184,7 +2366,10 @@ export class QueueManager extends EventEmitter {
 
     const attempt = this.colabAttempt?.runtime === runtime ? this.colabAttempt : null
     if (!attempt && !runtime.colab?.resumePending) return
-    if (attempt) attempt.abandoned = true
+    if (attempt) {
+      attempt.abandoned = true
+      attempt.cancel.abort()
+    }
     const service = getColabService()
     if (service) {
       void service.cancelJob(runtime.jobId).catch((error: unknown) => log.warn('Could not cancel the Colab job that left the queue:', error))
@@ -2287,15 +2472,92 @@ export class QueueManager extends EventEmitter {
    * order, in two lanes side by side. Resolves when both lanes have nothing left to start.
    */
   async startQueue(): Promise<void> {
+    if (this.shuttingDown || this.controlState.pauseReason || !this.settings) return
+    this.dispatchEnabled = true
+    const service = getColabService()
+    if (service && !this.stopLocationWatch) {
+      let cleanupPending = service.getStatus().cleanupPending
+      const offStatus = service.onStatus(status => {
+        const cleared = cleanupPending && !status.cleanupPending
+        cleanupPending = status.cleanupPending
+        if (cleared) {
+          this.wakeDispatch()
+        }
+      })
+      const offAuth = service.onAuthState(() => {
+        const attempt = this.colabAttempt
+        if (attempt && canRouteTraining(attempt.runtime) && !this.hasUploadConsent(attempt.runtime.uploadSignedInAt)) {
+          this.redirectColab(attempt)
+        }
+        this.wakeDispatch()
+      })
+      this.stopLocationWatch = () => { offStatus(); offAuth() }
+    }
+    if (service && !service.getStatus().cleanupPending) {
+      for (const job of this.queue) {
+        if (job.awaitingColabRelease && job !== this.colabJob) delete job.awaitingColabRelease
+      }
+    }
+    // Probe once per batch before deciding an idle tie. Neither lane can claim
+    // a flexible entry during the probe, including on concurrent starts.
+    if (getColabSettings().trainingLocation === 'both' &&
+      this.queue.some(canRouteTraining) && !this.knownNamVersion?.version) {
+      this.bothProbe ??= this.resolveInstalledNamVersion(this.settings, true)
+        .then(() => undefined)
+        .catch((error: unknown) => { log.warn('Local NAM unavailable for Both jobs:', error) })
+        .finally(() => { this.bothProbe = null })
+      await this.bothProbe
+    }
     await Promise.all([this.runLocalLane(), this.runColabLane()])
   }
 
-  private isQueuedFor(runtime: JobRuntimeState, target: 'local' | 'colab'): boolean {
+  private isQueuedFor(runtime: JobRuntimeState, target: 'local' | 'colab' | 'both'): boolean {
     return runtime.status === 'queued' && getRuntimeTrainingTarget(runtime) === target
+  }
+
+  private canTrainBothLocally(runtime: JobRuntimeState): boolean {
+    const version = this.knownNamVersion?.version
+    return Boolean(version && runtime.frozenPreset && (!isA2TrainingPreset(runtime.frozenPreset) ||
+      compareVersions(version, MIN_A2_NAM_VERSION) >= 0))
+  }
+
+  private flexible(runtime: JobRuntimeState): boolean {
+    return !this.bothProbe && this.isQueuedFor(runtime, 'both') && canRouteTraining(runtime)
+  }
+
+  private unclaimed(runtime: JobRuntimeState): boolean {
+    return runtime !== this.currentJob && runtime !== this.colabJob && !runtime.awaitingColabRelease &&
+      runtime.status === 'queued' && canRouteTraining(runtime)
+  }
+
+  private nextLocalJob(): JobRuntimeState | undefined {
+    return this.queue.find(runtime => this.unclaimed(runtime) && (this.isQueuedFor(runtime, 'local') ||
+      (this.flexible(runtime) && this.canTrainBothLocally(runtime))))
+  }
+
+  /** Persist the claim before either lane awaits preparation or a GPU. */
+  private claim(runtime: JobRuntimeState, target: 'local' | 'colab'): void {
+    if (!this.isQueuedFor(runtime, 'both')) return
+    runtime.trainingTarget = target
+    try {
+      this.saveQueue()
+    } catch (error) {
+      runtime.trainingTarget = 'both'
+      throw error
+    }
   }
 
   private isResumePendingColabJob(runtime: JobRuntimeState): boolean {
     return this.isQueuedFor(runtime, 'colab') && runtime.colab?.resumePending === true
+  }
+
+  private canResumeAccount(runtime: JobRuntimeState): boolean {
+    const auth = getColabService()?.getAuthState()
+    if (auth?.status !== 'signed-in' || isColabSigningOut()) return false
+    if (runtime.remoteAccount) return runtime.remoteAccount === accountFingerprint(auth.account.email)
+    // A legacy session can still prove it has the exact live job. Fresh
+    // execution is gated separately, even when the account matches.
+    return true
   }
 
   /**
@@ -2303,10 +2565,18 @@ export class QueueManager extends EventEmitter {
    * reconnected first and even while the queue is paused: reconnecting starts nothing new.
    */
   private nextColabJob(): JobRuntimeState | undefined {
+    const service = getColabService()
+    if (!service || isColabSigningOut() || !getColabSettings().enabled || service.getStatus().cleanupPending ||
+      service.getAuthState().status !== 'signed-in') return undefined
     const reattach = this.queue.find((runtime) => this.colabReattachIds.has(runtime.jobId) && this.isResumePendingColabJob(runtime))
-    if (reattach) return reattach
-    if (this.controlState.pauseReason) return undefined
-    return this.queue.find((runtime) => this.isQueuedFor(runtime, 'colab'))
+    const interrupted = reattach ?? this.queue.find(runtime => this.isResumePendingColabJob(runtime))
+    if (interrupted) {
+      if (!reattach && (this.controlState.pauseReason || !this.hasUploadConsent(interrupted.uploadSignedInAt))) return undefined
+      return this.canResumeAccount(interrupted) ? interrupted : undefined
+    }
+    if (this.controlState.pauseReason || !this.dispatchEnabled || getColabSettings().trainingLocation === 'local') return undefined
+    return this.queue.find(runtime => this.unclaimed(runtime) && this.hasUploadConsent(runtime.uploadSignedInAt) &&
+      (this.isQueuedFor(runtime, 'colab') || this.flexible(runtime)))
   }
 
   /** The restart pause protects waiting jobs; with none left it would only block the next job. */
@@ -2341,6 +2611,7 @@ export class QueueManager extends EventEmitter {
     const reattaching: string[] = []
     for (const runtime of this.queue) {
       if (!resumableIds.includes(runtime.jobId) || !this.isResumePendingColabJob(runtime) || this.colabJob === runtime) continue
+      if (!this.canResumeAccount(runtime)) continue
       if (this.colabReattachIds.has(runtime.jobId)) continue
       this.colabReattachIds.add(runtime.jobId)
       runtime.logSummary = { ...runtime.logSummary, latestStructuredLine: 'Reconnecting to Colab' }
@@ -2434,6 +2705,7 @@ export class QueueManager extends EventEmitter {
         if (this.shuttingDown) break
         const runtime = this.nextColabJob()
         if (!runtime) break
+        this.claim(runtime, 'colab')
         this.colabReattachIds.delete(runtime.jobId)
 
         const jobSpec = cloneJobSpec(runtime.frozenJob)
@@ -2442,6 +2714,7 @@ export class QueueManager extends EventEmitter {
         runtime.jobName = jobSpec.name
         runtime.plannedEpochs = runtime.frozenPreset ? getPlannedJobEpochLimit(jobSpec, runtime.frozenPreset) : null
         this.colabJob = runtime
+        let redirected = false
         try {
           await this.runColabJob(jobSpec, runtime)
         } catch (error) {
@@ -2449,11 +2722,24 @@ export class QueueManager extends EventEmitter {
         } finally {
           this.stopColabOutputPolling()
           this.colabEsrHistoryReader = null
+          redirected = Boolean(this.colabAttempt?.rerouting)
           this.colabAttempt = null
           this.colabJob = null
         }
+        if (redirected && this.queue.includes(runtime) && canRouteTraining(runtime) && !this.shuttingDown) {
+          this.discardUnusedColabWorkspace(runtime)
+          if (!getColabService()?.getStatus().cleanupPending) delete runtime.awaitingColabRelease
+          this.routeWaitingJob(runtime, getColabSettings().trainingLocation)
+          this.emitJobUpdate(runtime)
+          this.localLaneKicks.push(this.runLocalLane())
+          continue
+        }
+        if (this.queue.includes(runtime) && this.isQueuedFor(runtime, 'local')) {
+          this.localLaneKicks.push(this.runLocalLane())
+        }
         // Whatever happened, a job never stays "waiting for Colab" with nobody working on it.
-        if (!this.shuttingDown && this.queue.includes(runtime) && this.isQueuedFor(runtime, 'colab')) {
+        if (!this.shuttingDown && this.queue.includes(runtime) && this.isQueuedFor(runtime, 'colab') &&
+          !(runtime.colab?.resumePending && runtime.errorCategory === COLAB_RESUME_CATEGORY)) {
           runtime.status = 'failed'
           runtime.finishedAt = new Date().toISOString()
           runtime.startedAt ??= runtime.finishedAt
@@ -2493,11 +2779,16 @@ export class QueueManager extends EventEmitter {
     try {
       while (true) {
         if (this.controlState.pauseReason || this.shuttingDown) break
-        const runtime = this.queue.find((jobRuntime) => this.isQueuedFor(jobRuntime, 'local'))
+        const runtime = this.nextLocalJob()
         if (!runtime) {
+          const attempt = this.colabAttempt
+          if (getColabSettings().trainingLocation === 'both' && attempt?.localReady && !attempt.abandoned &&
+            !attempt.rerouting && canRouteTraining(attempt.runtime) &&
+            this.canTrainBothLocally(attempt.runtime)) attempt.localReady.abort()
           break
         }
 
+        this.claim(runtime, 'local')
         const jobSpec = cloneJobSpec(runtime.frozenJob)
         jobSpec.stopping = normalizeStoppingPolicyForTraining(jobSpec.stopping)
         runtime.frozenJob.stopping = { ...jobSpec.stopping }
@@ -2505,11 +2796,19 @@ export class QueueManager extends EventEmitter {
         runtime.plannedEpochs = runtime.frozenPreset ? getPlannedJobEpochLimit(jobSpec, runtime.frozenPreset) : null
         runtime.outputRootDir = jobSpec.outputRootDir
         this.currentJob = runtime
+        this.redirectLocal = false
+        runtime.localPreflight = true
         let result: RunJobResult
         try {
           result = await this.runJob(jobSpec, runtime)
         } finally {
+          delete runtime.localPreflight
           this.currentJob = null
+        }
+        if (this.redirectLocal && !this.shuttingDown && this.queue.includes(runtime) && canRouteTraining(runtime)) {
+          this.routeWaitingJob(runtime, getColabSettings().trainingLocation)
+          this.emitJobUpdate(runtime)
+          this.wakeDispatch()
         }
         if (result === 'blocked') {
           break
@@ -2536,7 +2835,17 @@ export class QueueManager extends EventEmitter {
 
       // Check before preparing a workspace: a run that is blocked until Diagnostics
       // confirms NAM must not leave an empty workspace or repeat its notification.
-      await this.assertTrainingRequirements(jobSpec, runSettings, runtime.frozenPreset, true)
+      const signal = preparationAbortController.signal
+      // The version probe is read-only and may outlive this claim. Latency
+      // analysis below owns workspace files and must settle before handoff.
+      let interrupt = (): void => undefined
+      const interrupted = new Promise<void>(resolve => { interrupt = resolve })
+      signal.addEventListener('abort', interrupt, { once: true })
+      try {
+        await Promise.race([this.assertTrainingRequirements(jobSpec, runSettings, runtime.frozenPreset, true), interrupted])
+      } finally {
+        signal.removeEventListener('abort', interrupt)
+      }
       preparationAbortController.signal.throwIfAborted()
 
       const workspaceId = uuidv4()
@@ -2776,6 +3085,8 @@ export class QueueManager extends EventEmitter {
         preparationAbortController.signal
       )
 
+      preparationAbortController.signal.throwIfAborted()
+      delete runtime.localPreflight
       this.appendUserMessage(runtime, 'Starting NAM training...', { persistToTerminalLog: true })
       this.appendUserMessage(runtime, `Training output root: ${jobSpec.outputRootDir}`, { persistToTerminalLog: true })
       this.emitJobUpdate(runtime)
@@ -2790,6 +3101,14 @@ export class QueueManager extends EventEmitter {
         return 'completed'
       }
 
+      if (this.redirectLocal && !this.shuttingDown && !runtime.stopMode) {
+        runtime.startedAt = undefined
+        runtime.status = 'queued'
+        runtime.generatedConfigPaths = undefined
+        this.discardUnusedColabWorkspace(runtime)
+        return 'completed'
+      }
+      delete runtime.localPreflight
       if (isA2DiagnosticsPendingError(error)) {
         this.blockRuntimeForPendingA2Diagnostics(runtime, error.message)
         this.emitJobUpdate(runtime)
@@ -2974,7 +3293,8 @@ export class QueueManager extends EventEmitter {
     runtime.trainingReports = []
     runtime.finalReportEvidence = undefined
     runtime.finishedEarly = false
-    runtime.colab = { ...createColabState(runtime.colab), waitingForGpu: true }
+    // The old workspace may have vanished. An interrupted run is still pinned.
+    runtime.colab = { ...createColabState(runtime.colab), waitingForGpu: true, resumePending: runtime.colab?.resumePending }
     writeFileSync(terminalPath, '', 'utf-8')
     this.colabEsrHistoryReader = new EsrHistoryReader(join(workspaceDir, TRAINING_METRICS_FILENAME))
     if (runtime.latencyAlignment.mode === 'manual') {
@@ -3074,7 +3394,8 @@ export class QueueManager extends EventEmitter {
       runtime.colab.waitingForGpu = false
       runtime.colab.nextRetryAt = null
     }
-    this.clearRestartPauseIfNothingWaits()
+    // Verifying a saved session can still find that Google reclaimed the GPU.
+    if (!runtime.colab?.resumePending) this.clearRestartPauseIfNothingWaits()
   }
 
   /** Keeps a record of the configuration the run used, as a local run's workspace does. */
@@ -3169,11 +3490,17 @@ export class QueueManager extends EventEmitter {
       } catch (error) {
         log.warn('Could not check the local NAM environment for the Colab fallback:', error)
       }
-      if (this.shuttingDown || !this.queue.includes(runtime) || this.colabAttempt?.abandoned) return
+      if (this.shuttingDown || !this.queue.includes(runtime) || this.colabAttempt?.abandoned || this.colabAttempt?.rerouting) return
+      if (this.colabAttempt?.localReady?.signal.aborted && getColabSettings().trainingLocation === 'colab') {
+        this.redirectColab(this.colabAttempt)
+        return
+      }
       if (localNamVersion) {
         this.discardUnusedColabWorkspace(runtime)
         runtime.status = 'queued'
         runtime.trainingTarget = 'local'
+        delete runtime.uploadSignedInAt
+        delete runtime.remoteAccount
         runtime.errorCategory = null
         runtime.startedAt = undefined
         runtime.finishedAt = undefined
@@ -3183,7 +3510,6 @@ export class QueueManager extends EventEmitter {
         this.appendUserMessage(runtime, `${reason} This job will train on this computer instead.`)
         this.emitJobUpdate(runtime)
         log.info('Colab job fell back to local training:', runtime.jobId)
-        this.localLaneKicks.push(this.runLocalLane())
         return
       }
       message = `${reason} It cannot train on this computer either: NAM-BOT could not find NAM in the configured environment. Run Diagnostics, or raise the Colab wait limit in Settings.`
@@ -3195,7 +3521,7 @@ export class QueueManager extends EventEmitter {
     const runSettings = this.settings ? { ...this.settings } : null
     let release: () => void = () => undefined
     const released = new Promise<void>((resolve) => { release = resolve })
-    const attempt: ColabAttempt = { runtime, abandoned: false, release: () => release(), released }
+    const attempt: ColabAttempt = { runtime, cancel: new AbortController(), abandoned: false, release: () => release(), released }
     this.colabAttempt = attempt
     let unsubscribeStatus: () => void = () => undefined
 
@@ -3205,17 +3531,15 @@ export class QueueManager extends EventEmitter {
       }
       const preset = runtime.frozenPreset ?? getTrainingPresetById(jobSpec.presetId)
       runtime.frozenPreset = preset
-      const colabSettings = getColabSettings()
       const service: ColabTrainingService | null = getColabService()
-      if (!service || !colabSettings.enabled) {
-        await this.leaveColab(runtime, runSettings, {
-          reason: service ? 'Colab training is turned off in Settings' : 'Colab training is not available in this copy of NAM-BOT',
-          allowLocal: colabSettings.fallbackToLocal,
-          errorCategory: COLAB_UNAVAILABLE_CATEGORY
-        })
-        return
+      if (!service) throw new Error('Colab is unavailable.')
+      const auth = service.getAuthState()
+      if (auth.status === 'signed-in' && (!runtime.colab?.resumePending || this.hasUploadConsent(runtime.uploadSignedInAt))) {
+        runtime.remoteAccount = accountFingerprint(auth.account.email) ?? undefined
       }
-
+      if (canRouteTraining(runtime)) {
+        attempt.localReady = new AbortController()
+      }
       this.prepareColabRun(jobSpec, runtime, runSettings)
       const workspaceDir = runtime.workspaceDirectory
       const colabRunRoot = runtime.outputRootDir
@@ -3225,7 +3549,7 @@ export class QueueManager extends EventEmitter {
       this.emitJobUpdate(runtime)
 
       const transcript: TranscriptAccumulator = { currentLine: '' }
-      const acceptsEvents = (): boolean => this.colabAttempt === attempt && !attempt.abandoned && !this.shuttingDown
+      const acceptsEvents = (): boolean => this.colabAttempt === attempt && !attempt.abandoned && !attempt.rerouting && !this.shuttingDown
         && (runtime.status === 'queued' || runtime.status === 'preparing' || runtime.status === 'running' || runtime.status === 'stopping')
       // The service's callbacks must never throw back into it.
       const handle = (label: string, action: () => void): void => {
@@ -3267,6 +3591,7 @@ export class QueueManager extends EventEmitter {
           const startedOverAfterRestart = colab.resumePending === true && !info.resumed
           this.activateColabRun(runtime)
           delete colab.resumePending
+          this.clearRestartPauseIfNothingWaits()
           colab.gpu = info.runtime.gpu
           if (startedOverAfterRestart) {
             this.resetColabRunProgress(runtime, true)
@@ -3316,6 +3641,13 @@ export class QueueManager extends EventEmitter {
 
       const request: ColabJobRequest = {
         jobId: runtime.jobId,
+        cancelSignal: attempt.cancel.signal,
+        localReady: attempt.localReady?.signal,
+        uploadSignedInAt: runtime.uploadSignedInAt,
+        resumePending: runtime.colab?.resumePending,
+        reattachOnly: Boolean(runtime.colab?.resumePending && this.controlState.pauseReason),
+        mayUseLocalLane: () => getColabSettings().trainingLocation === 'both' &&
+          canRouteTraining(runtime) && this.canTrainBothLocally(runtime),
         job: jobSpec,
         preset,
         workspaceDir,
@@ -3338,7 +3670,9 @@ export class QueueManager extends EventEmitter {
       this.stopColabOutputPolling()
 
       if (this.shuttingDown) return
-      if (attempt.abandoned) {
+      if (canRouteTraining(runtime) && !attempt.abandoned && (isColabSigningOut() ||
+        (service.getStatus().cleanupPending && attempt.localReady?.signal.aborted))) this.redirectColab(attempt)
+      if (attempt.abandoned || attempt.rerouting) {
         this.discardUnusedColabWorkspace(runtime)
         return
       }
@@ -3366,6 +3700,16 @@ export class QueueManager extends EventEmitter {
       }
       log.info('Colab job result:', { jobId: runtime.jobId, outcome: outcome.outcome, exitCode: outcome.exitCode })
 
+      if (outcome.outcome === 'needs-approval' || outcome.outcome === 'needs-resume') {
+        runtime.status = 'queued'
+        runtime.errorCategory = COLAB_RESUME_CATEGORY
+        runtime.colab = { ...createColabState(runtime.colab), resumePending: true }
+        if (outcome.outcome === 'needs-approval') delete runtime.uploadSignedInAt
+        runtime.logSummary = { ...runtime.logSummary, latestStructuredLine: outcome.message }
+        this.appendUserMessage(runtime, outcome.message)
+        this.emitJobUpdate(runtime)
+        return
+      }
       if (outcome.outcome === 'completed') {
         this.activateColabRun(runtime)
         if (runtime.colab) delete runtime.colab.resumePending
@@ -3381,7 +3725,14 @@ export class QueueManager extends EventEmitter {
         return
       }
       if (outcome.outcome === 'fallback-to-local') {
-        await this.leaveColab(runtime, runSettings, { reason: outcome.message, allowLocal: true, errorCategory: COLAB_GPU_UNAVAILABLE_CATEGORY })
+        if (canRouteTraining(runtime) && (service.getStatus().cleanupPending ||
+          (attempt.localReady?.signal.aborted && getColabSettings().trainingLocation === 'colab'))) {
+          this.redirectColab(attempt)
+          return
+        }
+        const allowLocal = canRouteTraining(runtime) && !runtime.colab?.restartCount &&
+          (getColabSettings().trainingLocation === 'colab' || this.canTrainBothLocally(runtime))
+        await this.leaveColab(runtime, runSettings, { reason: outcome.message, allowLocal, errorCategory: COLAB_GPU_UNAVAILABLE_CATEGORY })
         return
       }
       if (outcome.outcome === 'canceled') {
@@ -3391,7 +3742,7 @@ export class QueueManager extends EventEmitter {
       const guidance = outcome.guidance ? ` ${outcome.guidance.title}: ${outcome.guidance.body}` : ''
       this.finishColabRun(runtime, 'failed', COLAB_FAILED_CATEGORY, `Colab training failed: ${outcome.message}${guidance}`)
     } catch (error) {
-      if (this.shuttingDown || attempt.abandoned) return
+      if (this.shuttingDown || attempt.abandoned || attempt.rerouting) return
       log.error('Colab job setup failed:', error)
       if (runtime.stopMode) this.finishColabRun(runtime, 'canceled', 'stopped_by_user', 'Training preparation was canceled.')
       else this.finishColabRun(runtime, 'failed', 'unknown_error', `Training setup failed: ${String(error)}`)
@@ -3415,6 +3766,7 @@ export class QueueManager extends EventEmitter {
       ? 'Force stop requested. NAM-BOT is stopping the Colab run without waiting for Colab to confirm.'
       : 'Stop requested. NAM-BOT is stopping the training run on Colab.')
     this.emitJobUpdate(runtime)
+    attempt?.cancel.abort()
     const service = getColabService()
     if (service) {
       void service.cancelJob(runtime.jobId).catch((error: unknown) => log.error(`Could not stop Colab job ${runtime.jobId}:`, error))
@@ -3592,7 +3944,7 @@ export class QueueManager extends EventEmitter {
     }
   }
 
-  retryJob(jobId: string): JobRuntimeState | null {
+  retryJob(jobId: string, signedInAt?: string): JobRuntimeState | null {
     const index = this.queue.findIndex((jobRuntime) => jobRuntime.jobId === jobId)
     if (index < 0) {
       log.warn('Cannot retry unknown queue item:', jobId)
@@ -3616,7 +3968,7 @@ export class QueueManager extends EventEmitter {
     clonedJob.createdAt = now
     clonedJob.updatedAt = now
     // addToQueue saves and broadcasts the new queue entry.
-    const clonedRuntime = this.addToQueue(clonedJob, runtime.frozenPreset)
+    const clonedRuntime = this.addToQueue(clonedJob, runtime.frozenPreset, signedInAt)
     log.info('Re-queued job for retry:', jobId)
     return clonedRuntime
   }
@@ -3672,10 +4024,9 @@ export class QueueManager extends EventEmitter {
     try {
       if (!ACTIVE_JOB_STATUSES.includes(runtime.status)) {
         // Still waiting for a GPU (or already finished): a waiting job waits again after the restart.
-        if (runtime.status === 'queued' && runtime.colab) {
-          const resumePending = runtime.colab.resumePending === true
-          runtime.colab = { ...createColabState(runtime.colab), ...(resumePending ? { resumePending } : {}) }
-          runtime.errorCategory = resumePending ? COLAB_RESUME_CATEGORY : null
+        if (runtime.status === 'queued') {
+          if (!runtime.colab?.resumePending) this.colabAttempt?.cancel.abort()
+          this.recoverInterruptedColabJob(runtime)
         }
         return
       }
@@ -3706,6 +4057,7 @@ export class QueueManager extends EventEmitter {
     this.unconfirmedController?.forceKillSync()
     this.unconfirmedController = null
     this.stopColabReattachWatch?.()
+    this.stopLocationWatch?.()
     this.shutdownColabJob(reason)
     if (!this.currentJob) {
       if (this.colabJob) {

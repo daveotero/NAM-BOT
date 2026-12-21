@@ -2,7 +2,7 @@ import type { JSX } from 'react'
 
 import { useColabStore } from '../../state/colab-store'
 import type { ColabAuthState } from '../../state/colab-api'
-import { getColabTierLabel, getTierStatement } from './colab-presentation'
+import { BOTH_TRAINING_HINT, getColabTierLabel, getTierStatement } from './colab-presentation'
 
 function getGuideStatus(available: boolean, authState: ColabAuthState): string {
   if (!available) return 'This build of NAM-BOT cannot connect to Google Colab.'
@@ -30,11 +30,12 @@ export default function ColabGuideSection(): JSX.Element {
       <h3 className="guide-step-title">1. Sign in with Google</h3>
       <p>Open <strong>Settings &gt; Google Colab</strong>, choose <strong>Sign in with Google</strong>, approve in your browser, then return to NAM-BOT.</p>
 
-      <h3 className="guide-step-title">2. Turn on Colab training</h3>
-      <p>Under <strong>Settings &gt; Google Colab</strong>, make sure <strong>Enable training on Google Colab</strong> is ticked. Signing in from NAM-BOT ticks it for you.</p>
+      <h3 className="guide-step-title">2. Choose where the queue trains</h3>
+      <p>Choose <strong>Training location</strong> in Settings or the bottom bar. The change applies to waiting and new jobs. Running jobs finish where they started.</p>
+      <p><strong>Both:</strong> {BOTH_TRAINING_HINT}</p>
 
       <h3 className="guide-step-title">3. Create a job</h3>
-      <p>In <strong>Jobs</strong>, choose <strong>New Job</strong>. Under <strong>Train on</strong>, pick <strong>Google Colab</strong>. Save and queue it as usual.</p>
+      <p>In <strong>Jobs</strong>, choose <strong>New Job</strong>. Save and queue it as usual. Colab runs upload audio to Google and may use paid compute units.</p>
 
       <h3 className="guide-step-title">4. Let NAM-BOT wait for you</h3>
       <p>

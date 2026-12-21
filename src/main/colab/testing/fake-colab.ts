@@ -3,7 +3,7 @@
 // Test support only; nothing in the app imports this.
 import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { dirname } from 'path'
-import { ColabApiError, ColabRuntime, ColabRuntimeSpec, ColabRuntimeSpecKey } from '../colab-api'
+import { ColabApiError, ColabOperation, ColabRuntime, ColabRuntimeSpec, ColabRuntimeSpecKey } from '../colab-api'
 import { CanceledError, Clock, ColabApi, HoldEventKind, RuntimeTransport, sleep, TransportFactory } from '../engine-types'
 import { ContentsEntry, ExecuteResult, KernelConnectionLostError } from '../jupyter-transport'
 import { NetworkTimeoutError } from '../network'
@@ -151,9 +151,11 @@ export class FakeColab {
    * (2026-12-12) for about 8 seconds after its `api` endpoint was already up.
    */
   kernelStartFailures = 0
+  kernelProbeFailures = 0
   refusals: Refusal[] = []
   /** Simulated time a creation takes (lets a test cancel in the middle of it). */
   createDelayMs = 0
+  readonly operations = new Map<string, ColabOperation>()
   /** The next N API calls answer HTTP 401. */
   unauthorizedCalls = 0
   epochMs = 8_000
@@ -305,6 +307,12 @@ export class FakeColab {
       }
       return this.toApiRuntime(runtime)
     },
+    getOperation: async (name: string): Promise<ColabOperation> => {
+      await this.apiGuard()
+      const operation = this.operations.get(name)
+      if (!operation) throw new ColabApiError('Unknown operation', 404, null)
+      return operation
+    },
     deleteRuntime: async (name: string): Promise<void> => {
       await this.apiGuard()
       this.deleted.push(name)
@@ -316,12 +324,10 @@ export class FakeColab {
     },
     createRuntimeAndWait: async (spec, options): Promise<ColabRuntime> => {
       await this.apiGuard()
+      options?.beforeSubmit?.()
       const name = `runtimes/${options?.runtimeId ?? `fake-${this.runtimes.size + 1}`}`
       const request = { at: this.clock.now(), accelerator: spec.accelerator, name, created: false }
       this.createRequests.push(request)
-      if (this.createDelayMs > 0) {
-        await sleep(this.clock, this.createDelayMs, options?.signal)
-      }
       if (options?.signal?.aborted) {
         throw new CanceledError()
       }
@@ -330,10 +336,24 @@ export class FakeColab {
         refusal.times -= 1
         throw new ColabApiError(refusal.message, refusal.status, refusal.reason ?? null)
       }
-      const runtime = this.newRuntime(name, spec)
-      this.runtimes.set(name, runtime)
-      request.created = true
-      return this.toApiRuntime(runtime)
+      const allocate = (): ColabRuntime => {
+        const runtime = this.newRuntime(name, spec)
+        this.runtimes.set(name, runtime)
+        request.created = true
+        return this.toApiRuntime(runtime)
+      }
+      if (!this.createDelayMs) return allocate()
+      // Canceling the client's poll does not cancel the server's operation.
+      const operation: ColabOperation = { name: `operations/${options?.runtimeId}`, done: false, response: null, error: null }
+      this.operations.set(operation.name, operation)
+      options?.onOperation?.(operation)
+      this.clock.setTimeout(() => {
+        allocate()
+        operation.done = true
+        operation.response = { name }
+      }, this.createDelayMs)
+      await sleep(this.clock, this.createDelayMs, options?.signal)
+      return this.api.getRuntime(name)
     }
   }
 
@@ -487,7 +507,8 @@ export class FakeColab {
         runtime.files.set(remotePath, Buffer.from(text, 'utf8'))
         this.uploads.push(remotePath)
       },
-      uploadFile: async (localPath, remotePath, onProgress): Promise<void> => {
+      uploadFile: async (localPath, remotePath, onProgress, signal): Promise<void> => {
+        signal?.throwIfAborted()
         guard(`Uploading ${remotePath}`)
         const bytes = readFileSync(localPath)
         runtime.files.set(remotePath, bytes)
@@ -548,6 +569,10 @@ export class FakeColab {
       getKernelState: async (kernelId): Promise<string | null> => {
         if (this.offline) throw new TypeError('fetch failed')
         if (!runtime.alive) return null
+        if (this.kernelProbeFailures > 0) {
+          this.kernelProbeFailures -= 1
+          throw new Error('Checking the Jupyter kernel failed with HTTP 503')
+        }
         this.tick(runtime)
         const kernel = runtime.kernels.get(kernelId)
         return kernel ? (kernel.busy ? 'busy' : 'idle') : null

@@ -1,3 +1,4 @@
+import { TRAINING_LOCATION } from '../../../shared/training'
 import type { DiagnosticStatus } from '../../components/DiagnosticSummaryCard'
 import type { AcceleratorDiagnosticsSummary } from '../../state/store'
 import type { ColabAuthState, ColabSessionStatus, ColabSettings } from '../../state/colab-api'
@@ -45,8 +46,8 @@ export function getColabDiagnosticRows({ available, authState, settings, status 
       ? { status: 'warn', title: 'Plan', message: 'Google did not report your Colab plan.' }
       : { status: 'pass', title: 'Plan', message: getColabTierLabel(account.tier), detail: getTierStatement(account.tier) },
     settings.enabled
-      ? { status: 'pass', title: 'Colab training', message: 'Turned on. Choose Google Colab under Train on when you create a job.' }
-      : { status: 'warn', title: 'Colab training', message: 'Turned off in Settings.' }
+      ? { status: 'pass', title: 'Colab training', message: `Connected. Training location: ${TRAINING_LOCATION[settings.trainingLocation]}.` }
+      : { status: 'skip', title: 'Colab training', message: 'Training was turned off. Restore it in Settings to use Colab.' }
   ]
   if (status.phase !== 'idle') {
     rows.push({

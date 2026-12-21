@@ -4,7 +4,7 @@ import { join } from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ColabApiClient } from './colab-api'
 import { classifyColabError } from './guidance'
-import { HeaderWebSocket, JupyterRuntimeClient, RuntimeConnectionProvider } from './jupyter-transport'
+import { HeaderWebSocket, JupyterRuntimeClient, RuntimeConnectionProvider, UPLOAD_CHUNK_BYTES } from './jupyter-transport'
 import { DEFAULT_TRANSPORT_TIMEOUTS, fetchBuffered, NetworkTimeoutError, TransportTimeouts, withTimeout } from './network'
 import { refreshAccessToken } from './oauth'
 
@@ -62,11 +62,61 @@ function createClient(socketFactory?: () => HeaderWebSocket): JupyterRuntimeClie
 
 let folder: string | null = null
 
+it('aborts a multipart upload during the first PUT and ignores its late response', async () => {
+  folder = mkdtempSync(join(tmpdir(), 'nam-upload-'))
+  const local = join(folder, 'capture.wav')
+  writeFileSync(local, Buffer.alloc(UPLOAD_CHUNK_BYTES + 1))
+  const cancel = new AbortController()
+  const progress = vi.fn()
+  const put = vi.fn(async (_url: string, init: RequestInit): Promise<Response> => {
+    expect(init.method).toBe('PUT')
+    cancel.abort()
+    expect(init.signal?.aborted).toBe(true)
+    return new Response('{}')
+  })
+  vi.stubGlobal('fetch', put)
+  await expect(createClient().uploadFile(local, 'content/capture.wav', progress, cancel.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(put).toHaveBeenCalledOnce()
+  expect(progress).not.toHaveBeenCalled()
+})
+
 afterEach(() => {
   vi.unstubAllGlobals()
   seen.length = 0
   if (folder) rmSync(folder, { recursive: true, force: true })
   folder = null
+})
+
+describe('Jupyter kernel status', () => {
+  it.each([401, 403, 404, 429, 500, 502, 503, 504])('only reports a missing kernel for a confirmed 404 (HTTP %i)', async status => {
+    let probes = 0
+    vi.stubGlobal('fetch', async (url: string): Promise<Response> => {
+      if (url.endsWith('/api/kernels/kernel-1')) {
+        probes += 1
+        return new Response('{}', { status })
+      }
+      return new Response(JSON.stringify({
+        name: 'runtimes/nam-bot-test',
+        connectionInfo: { url: 'https://runtime.example.test', token: 'refreshed' }
+      }))
+    })
+    const state = createClient().getKernelState('kernel-1')
+    if (status === 404) await expect(state).resolves.toBeNull()
+    else await expect(state).rejects.toThrow(`HTTP ${status}`)
+    expect(probes).toBe([401, 403, 404].includes(status) ? 2 : 1)
+  })
+
+  it.each(['null', '[]', '{}', 'invalid', '{"execution_state":null}', '{"execution_state":42}',
+    '{"execution_state":"unknown"}', '{"execution_state":""}', '{"id":"other","execution_state":"idle"}'
+  ])('rejects an indeterminate kernel response: %s', async body => {
+    vi.stubGlobal('fetch', async (): Promise<Response> => new Response(body))
+    await expect(createClient().getKernelState('kernel-1')).rejects.toThrow()
+  })
+
+  it.each(['busy', 'idle', 'starting', 'dead'])('recognizes the %s kernel state', async state => {
+    vi.stubGlobal('fetch', async (): Promise<Response> => new Response(JSON.stringify({ id: 'kernel-1', execution_state: state })))
+    await expect(createClient().getKernelState('kernel-1')).resolves.toBe(state)
+  })
 })
 
 describe('time limits on Colab network calls', () => {
@@ -103,6 +153,31 @@ describe('time limits on Colab network calls', () => {
     expect(await timeoutOf(api.listRuntimeSpecs())).toBe(15)
     expect(await timeoutOf(api.createRuntimeAndWait({ variant: 'VARIANT_GPU', accelerator: 'T4', shape: 'SHAPE_STANDARD' }))).toBe(15)
     expect(seen.every((request) => request.url.startsWith('https://colaboratory.googleapis.com/') && request.signal?.aborted === true)).toBe(true)
+  })
+
+  it('reports the accepted create operation before a canceled poll can lose it', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchMock = vi.fn(async () => new Response('{"name":"operations/accepted","done":false}'))
+      vi.stubGlobal('fetch', fetchMock)
+      const abort = new AbortController()
+      const api = new ColabApiClient(async () => 'test-access')
+      const operations: string[] = []
+      const attempt = api.createRuntimeAndWait({ variant: 'VARIANT_GPU', accelerator: 'L4', shape: 'SHAPE_STANDARD' }, {
+        signal: abort.signal,
+        onOperation: operation => {
+          operations.push(operation.name)
+          abort.abort()
+        }
+      })
+      const stopped = expect(attempt).rejects.toMatchObject({ name: 'AbortError' })
+      await vi.advanceTimersByTimeAsync(3_001)
+      await stopped
+      expect(operations).toEqual(['operations/accepted'])
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('gives the Google token refresh a limit', async () => {

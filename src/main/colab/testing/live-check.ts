@@ -219,7 +219,7 @@ function observe(inner: JupyterRuntimeClient): RuntimeTransport {
     waitForServer: (timeoutMs) => inner.waitForServer(timeoutMs),
     makeDirectories: (path) => inner.makeDirectories(path),
     uploadText: (remotePath, text) => inner.uploadText(remotePath, text),
-    uploadFile: (localPath, remotePath, onProgress) => inner.uploadFile(localPath, remotePath, onProgress),
+    uploadFile: (localPath, remotePath, onProgress, signal) => inner.uploadFile(localPath, remotePath, onProgress, signal),
     stat: (remotePath) => inner.stat(remotePath),
     listDirectory: (remotePath) => inner.listDirectory(remotePath),
     downloadFile: async (remotePath, localPath) => {
@@ -457,7 +457,7 @@ function trainerLines(text: string, pattern: RegExp, limit: number): string[] {
   return lines.slice(0, limit)
 }
 
-const PAID_SETTINGS: ColabSettings = { enabled: true, preferredGpu: 'auto', keepWarmMinutes: 10, maxQueueWaitMinutes: 2, fallbackToLocal: false, releaseOnQuit: false }
+const PAID_SETTINGS: ColabSettings = { enabled: true, trainingLocation: 'colab', preferredGpu: 'auto', keepWarmMinutes: 10, maxQueueWaitMinutes: 2, fallbackToLocal: false, releaseOnQuit: false }
 
 // ---------------------------------------------------------------------------------------
 // Commands
@@ -497,7 +497,7 @@ async function commandPlain(): Promise<void> {
     openExternal: noBrowser,
     // One minute of keep-warm (paid plans; free ones release after 30 seconds) and no waiting
     // in line: a refusal ends the check instead of retrying.
-    settings: { enabled: true, preferredGpu: 'auto', keepWarmMinutes: 1, maxQueueWaitMinutes: 1, fallbackToLocal: false, releaseOnQuit: true },
+    settings: { enabled: true, trainingLocation: 'colab', preferredGpu: 'auto', keepWarmMinutes: 1, maxQueueWaitMinutes: 1, fallbackToLocal: false, releaseOnQuit: true },
     logger
   })
   let failed = false

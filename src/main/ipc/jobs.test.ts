@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync } from 'fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTrainingPreset, defaultJobSpec, normalizeJobSpec, type JobRuntimeState, type JobSpec } from '../../shared/training'
@@ -61,6 +61,54 @@ afterEach(() => {
 })
 
 describe('draft/queue IPC durability', () => {
+  it.each([false, true])('strips frozen legacy destinations on unqueue (all=%s)', async all => {
+    const frozenJob = { ...draftInput('Legacy'), id: 'legacy', trainingTarget: 'colab' }
+    writeFileSync(join(harness.root, 'queue.json'), JSON.stringify([{
+      jobId: 'legacy', jobName: 'Legacy', frozenJob, status: 'queued', pid: null, userMessages: []
+    }]))
+    await startIpc()
+    const restored = await invoke(all ? 'jobs:unqueueAll' : 'jobs:unqueue', 'legacy')
+    expect(JSON.stringify(restored)).not.toContain('trainingTarget')
+    expect(await invoke('jobs:listDrafts')).toMatchObject([{ id: 'legacy', name: 'Legacy' }])
+    expect(readFileSync(join(harness.root, 'drafts.json'), 'utf8')).not.toContain('trainingTarget')
+    expect(JSON.stringify(await invoke('jobs:listDrafts'))).not.toContain('trainingTarget')
+  })
+
+  it('loads duplicate Preview 39 drafts without restoring a Colab destination or upload permission', async () => {
+    const recipe = { ...draftInput('Same capture'), trainingTarget: 'colab', bothSignedInAt: 'old' }
+    writeFileSync(join(harness.root, 'drafts.json'), JSON.stringify(['one', 'two'].map(id => ({ ...recipe, id }))))
+    await startIpc()
+    const drafts = await invoke('jobs:listDrafts')
+    expect(drafts).toMatchObject([{ id: 'one' }, { id: 'two' }])
+    expect(JSON.stringify(drafts)).not.toMatch(/trainingTarget|SignedInAt/)
+    await invoke('jobs:enqueueMany', ['one', 'two'])
+    expect(await invoke('jobs:listQueue')).toMatchObject([{ trainingTarget: 'local' }, { trainingTarget: 'local' }])
+  })
+
+  it.each(['local', 'colab'])('retries a historical %s run at the current location without inherited consent', async trainingTarget => {
+    const frozenJob = normalizeJobSpec({ ...draftInput('Both retry'), id: 'retry-both', trainingTarget: 'both' })
+    writeFileSync(join(harness.root, 'queue.json'), JSON.stringify([{
+      jobId: frozenJob.id, jobName: frozenJob.name, status: 'failed', pid: null, frozenJob,
+      trainingTarget, bothSignedInAt: '2026-12-10T09:00:00.000Z', userMessages: []
+    }]))
+    await startIpc()
+    const { getQueueManager } = await import('../jobs/queueManager')
+    const start = vi.spyOn(getQueueManager(), 'startQueue')
+    await invoke('jobs:retry', frozenJob.id)
+    expect(start).toHaveBeenCalledOnce()
+    expect(await invoke('jobs:listQueue')).toMatchObject([{ jobId: frozenJob.id, status: 'failed', trainingTarget }, { trainingTarget: 'local' }])
+    expect(getQueueManager().getQueue()[1]).not.toHaveProperty('uploadSignedInAt')
+  })
+
+  it('queues each draft once across duplicate IDs and competing enqueue calls', async () => {
+    const draft = normalizeJobSpec(await invoke('jobs:createDraft', draftInput('once')))
+    const outcomes = await Promise.allSettled([invoke('jobs:enqueueMany', [draft.id, draft.id]), invoke('jobs:enqueue', draft.id)])
+    expect(outcomes.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+    const { getQueueManager } = await import('../jobs/queueManager')
+    await vi.waitFor(() => expect(getQueueManager().isQueueProcessing()).toBe(false))
+    expect(await invoke('jobs:listQueue')).toHaveLength(1)
+  })
+
   it('does not leave a hidden draft behind after a failed save and retry', async () => {
     harness.failDraftWrites = true
     await expect(invoke('jobs:createDraft', draftInput('retry-save'))).rejects.toThrow('Draft storage unavailable')

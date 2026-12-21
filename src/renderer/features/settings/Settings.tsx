@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import { useLocation } from 'react-router-dom'
 import { areDesktopNotificationsAvailable, MACOS_NOTIFICATIONS_UNAVAILABLE } from '../../../shared/notifications'
 import { useAppStore, AppSettings } from '../../state/store'
 import { formatPresetArchitectureTag } from '../../state/types'
@@ -17,6 +18,7 @@ const SETTINGS_SECTIONS = [
 ]
 
 export default function Settings() {
+  const location = useLocation()
   const settings = useAppStore((state) => state.settings)
   const presets = useAppStore((state) => state.presets)
   const presetsLoadError = useAppStore((state) => state.presetsLoadError)
@@ -157,7 +159,8 @@ export default function Settings() {
   const notificationsHint = notificationsAvailable ? 'Show desktop notifications for training results.' : MACOS_NOTIFICATIONS_UNAVAILABLE
 
   return (
-    <PropertySheet sections={SETTINGS_SECTIONS} navigationLabel="Settings sections" className="settings-workspace">
+    <PropertySheet sections={SETTINGS_SECTIONS} navigationLabel="Settings sections" className="settings-workspace"
+      destination={location.search === '?section=colab' ? { section: 'settings-colab', key: location.key } : undefined}>
       <WorkspaceToolbar title="Settings">
         <span className={`settings-save-status${settingsSaveError ? ' is-error' : ''}`} role="status">
           {settingsSaveError ? `Save failed: ${settingsSaveError}` : isSettingsSaving ? 'Saving...' : hasUnsavedChanges ? 'Unsaved changes' : 'Saved'}

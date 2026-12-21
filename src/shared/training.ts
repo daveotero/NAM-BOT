@@ -131,11 +131,20 @@ export interface PackedPresetSubmodel extends JobPackedSubmodelSelection {
   channelCount?: number | null
 }
 
-/** Where a job trains: on this computer, or on a Google Colab GPU that NAM-BOT rents and manages. */
-export type JobTrainingTarget = 'local' | 'colab'
+/** Both permits either location for one independent job. */
+export type JobTrainingTarget = 'local' | 'colab' | 'both'
+
+export const TRAINING_LOCATION = { local: 'This computer', colab: 'Google Colab', both: 'Both' }
+
+export interface TrainingLocationChange {
+  location: JobTrainingTarget
+  previous: JobTrainingTarget
+  signedInAt?: string
+  approvedJobIds: string[]
+}
 
 export function normalizeJobTrainingTarget(value: unknown): JobTrainingTarget {
-  return value === 'colab' ? 'colab' : 'local'
+  return value === 'colab' || value === 'both' ? value : 'local'
 }
 
 /** Guidance Colab gave for a job, copied onto the job so it survives in history. */
@@ -170,7 +179,7 @@ export interface JobColabState {
 }
 
 export interface JobSpec {
-  /** Absent on jobs saved before Colab training existed; those train locally. */
+  /** Legacy history snapshots only. Never an instruction to upload or run. */
   trainingTarget?: JobTrainingTarget
   stopping?: TrainingStoppingPolicy
   /** Resolved defaults remain a snapshot; only choosing a different preset reapplies defaults. */
@@ -292,9 +301,27 @@ export interface JobRuntimeState {
   stopMode?: JobStopMode | null
   userMessages: string[]
   errorCategory?: string | null
-  /** Where this run trains or trained. Absent on older records, which were local. 'local' after a Colab fallback. */
+  /** Queue projection until claimed, then the actual location. */
   trainingTarget?: JobTrainingTarget
+  /** Upload permission belongs to this queue entry and sign-in, never to a recipe. */
+  uploadSignedInAt?: string
+  /** For reattaching an assigned run after reauthentication, never for new uploads. */
+  remoteAccount?: string
+  localPreflight?: boolean
+  awaitingColabRelease?: boolean
   colab?: JobColabState
+}
+
+/** Includes local checks before launch, but never assigned or interrupted remote work. */
+export function canRouteTraining(runtime: JobRuntimeState): boolean {
+  if (runtime.stopMode || runtime.colab?.resumePending || runtime.errorCategory === 'colab_resume_pending') return false
+  if (runtime.localPreflight && runtime.status === 'preparing' && !runtime.pid) return true
+  return (runtime.status === 'queued' || runtime.status === 'validating') && !runtime.startedAt && !runtime.currentEpoch
+}
+
+export function needsUploadApproval(job: JobRuntimeState, previous: JobTrainingTarget, signedInAt?: string): boolean {
+  if (job.status === 'queued' && job.colab?.resumePending) return !signedInAt || job.uploadSignedInAt !== signedInAt
+  return canRouteTraining(job) && (previous === 'local' || job.uploadSignedInAt !== signedInAt || Boolean(job.colab?.fallback))
 }
 
 export interface QueueControlState {
@@ -379,7 +406,6 @@ export const A1_TRAINING_PRESET_VALUE_OVERRIDES: Pick<TrainingPresetValues, 'arc
 }
 
 export const defaultJobSpec: Omit<JobSpec, 'id' | 'createdAt' | 'updatedAt'> = {
-  trainingTarget: 'local',
   name: 'New Job',
   presetId: DEFAULT_PRESET_ID,
   appendPresetToModelFileName: false,
@@ -1216,7 +1242,6 @@ export function normalizeJobSpec(value: unknown): JobSpec {
     batchId: asOptionalTrimmedString(value.batchId),
     batchSourceName: asOptionalTrimmedString(value.batchSourceName),
     presetId,
-    trainingTarget: normalizeJobTrainingTarget(value.trainingTarget),
     stopping: normalizeStoppingPolicy(value.stopping),
     stoppingSource: value.stoppingSource === 'defaults' ? 'defaults' : 'override',
     appendPresetToModelFileName: typeof value.appendPresetToModelFileName === 'boolean'

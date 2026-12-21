@@ -6,6 +6,7 @@ import {
 } from '../../state/types'
 
 import { CONVERGENCE_LABELS, convergenceCompletionLabel } from '../../../shared/convergence'
+import type { JobTrainingTarget } from '../../../shared/training'
 
 export function isUncappedConvergence(runtime: JobRuntimeState): boolean {
   const policy = runtime.convergence?.policy ?? runtime.frozenJob.stopping
@@ -24,8 +25,8 @@ export function getColabQueueState(runtime: JobRuntimeState): 'waiting' | 'resum
 }
 
 /** Local and Colab runs have separate lanes: one of each can train at the same time. */
-export function getRuntimeLane(runtime: JobRuntimeState): 'local' | 'colab' {
-  return (runtime.trainingTarget ?? runtime.frozenJob.trainingTarget) === 'colab' ? 'colab' : 'local'
+export function getRuntimeLane(runtime: JobRuntimeState): JobTrainingTarget {
+  return runtime.trainingTarget ?? runtime.frozenJob.trainingTarget ?? 'local'
 }
 
 export type QueueDisplayState = 'Queued' | 'Running' | 'Successful' | 'Error'

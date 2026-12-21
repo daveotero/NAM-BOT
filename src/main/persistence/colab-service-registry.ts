@@ -5,6 +5,10 @@ import { DEFAULT_COLAB_SETTINGS, type ColabSettings, type ColabTrainingService }
 
 let currentService: ColabTrainingService | null = null
 let currentSettings: ColabSettings = { ...DEFAULT_COLAB_SETTINGS }
+let signingOut = false
+
+export function setColabSigningOut(value: boolean): void { signingOut = value }
+export function isColabSigningOut(): boolean { return signingOut }
 
 /** The app's one Colab service, or null before startup finished or when this build cannot sign in to Google. */
 export function getColabService(): ColabTrainingService | null {
@@ -26,6 +30,7 @@ export function setColabSettings(settings: ColabSettings): void {
 
 /** For tests: back to "no service, default settings". */
 export function resetColabRegistry(): void {
+  signingOut = false
   currentService = null
   currentSettings = { ...DEFAULT_COLAB_SETTINGS }
 }

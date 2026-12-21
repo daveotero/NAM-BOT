@@ -30,7 +30,7 @@ import type { AppCommand } from '../shared/appShell'
 import { createQuitGuard } from './shell/quitGuard'
 import { getWindowChromeOptions } from './shell/windowChrome'
 import { observeShellWindow, setupWindowShellIpc } from './shell/windowState'
-import { installDesktopSmokeIpc } from './shell/smokeIpc'
+import { initializeSmokeColab, installDesktopSmokeIpc } from './shell/smokeIpc'
 import { createAppDialogs } from './shell/appDialogs'
 import { createAppCommands } from './shell/appCommands'
 import { createJobNotifier } from './shell/jobNotifications'
@@ -483,7 +483,8 @@ app.whenReady().then(() => {
   
   // Colab comes first: the app must be ready (token encryption), and the job queue, built while
   // its IPC handlers are set up, reaches the service and the saved sign-in as it loads.
-  initializeColab()
+  if (isDesktopShellSmoke) initializeSmokeColab()
+  else initializeColab()
 
   // Setup IPC handlers
   setupIpcHandlers()

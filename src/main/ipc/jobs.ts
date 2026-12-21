@@ -6,7 +6,7 @@ import { basename, dirname, join } from 'path'
 import { v4 as uuidv4 } from 'uuid'
 import { AUDIO_EXTENSIONS } from '../../shared/audio'
 import { buildModelFilename, buildSnapshotFilename } from '../../shared/model-filename'
-import type { QueueControlState } from '../../shared/training'
+import type { QueueControlState, TrainingLocationChange } from '../../shared/training'
 import { getQueueManager } from '../jobs/queueManager'
 import { loadSettings } from '../persistence/settingsStore'
 import { JobRuntimeState, JobSpec, defaultJobSpec, normalizeJobSpec } from '../types/jobs'
@@ -92,7 +92,7 @@ async function openJobArtifactPath(targetPath: string): Promise<void> {
 }
 
 function cloneJobSpec(job: JobSpec): JobSpec {
-  return JSON.parse(JSON.stringify(job)) as JobSpec
+  return normalizeJobSpec(job)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -255,6 +255,8 @@ export function setupJobIpcHandlers(): void {
 
   const queueManager = getQueueManager()
   queueManager.setSettings(loadSettings())
+  ipcMain.handle('jobs:changeTrainingLocation', (_event, change: TrainingLocationChange) =>
+    queueManager.changeTrainingLocation(change))
   recoverDraftQueueTransaction(queueManager)
   // A Colab run that outlived the last session is reconnected as soon as the Colab service
   // and the Google sign-in are back, without waiting for Resume Queue.
@@ -403,7 +405,7 @@ export function setupJobIpcHandlers(): void {
     commitDrafts(new Map(orderedDrafts.map((draft) => [draft.id, draft])))
   })
 
-  ipcMain.handle('jobs:enqueue', async (_event, draftId: string) => {
+  ipcMain.handle('jobs:enqueue', async (_event, draftId: string, uploadSignedInAt?: string) => {
     const draft = drafts.get(draftId)
     if (!draft) {
       throw new Error(`Cannot enqueue unknown job: ${draftId}`)
@@ -413,10 +415,11 @@ export function setupJobIpcHandlers(): void {
     const taskId = uuidv4()
     frozenSpec.id = taskId
     frozenSpec.updatedAt = new Date().toISOString()
-    await queueManager.validateJobCanTrain(frozenSpec)
+    await queueManager.validateJobCanTrain(frozenSpec, uploadSignedInAt)
+    if (drafts.get(draftId) !== draft) throw new Error('This draft changed while queuing. Refresh the job list.')
     beginDraftQueueTransaction({ draftIds: [draftId], queuedJobIds: [frozenSpec.id] })
     try {
-      queueManager.addToQueue(frozenSpec)
+      queueManager.addToQueue(frozenSpec, undefined, uploadSignedInAt)
     } catch (error) {
       finishDraftQueueTransaction()
       throw error
@@ -431,9 +434,9 @@ export function setupJobIpcHandlers(): void {
     void queueManager.startQueue()
   })
 
-  ipcMain.handle('jobs:enqueueMany', async (_event, draftIds: string[]) => {
-    const specsToEnqueue: Array<{ draftId: string; spec: JobSpec }> = []
-    for (const draftId of draftIds) {
+  ipcMain.handle('jobs:enqueueMany', async (_event, draftIds: string[], uploadSignedInAt?: string) => {
+    const specsToEnqueue: Array<{ draftId: string; draft: JobSpec; spec: JobSpec }> = []
+    for (const draftId of new Set(draftIds)) {
       const draft = drafts.get(draftId)
       if (!draft) {
         continue
@@ -442,7 +445,7 @@ export function setupJobIpcHandlers(): void {
       const taskId = uuidv4()
       frozenSpec.id = taskId
       frozenSpec.updatedAt = new Date().toISOString()
-      specsToEnqueue.push({ draftId, spec: frozenSpec })
+      specsToEnqueue.push({ draftId, draft, spec: frozenSpec })
     }
 
     if (specsToEnqueue.length === 0) {
@@ -450,7 +453,10 @@ export function setupJobIpcHandlers(): void {
     }
 
     for (const entry of specsToEnqueue) {
-      await queueManager.validateJobCanTrain(entry.spec)
+      await queueManager.validateJobCanTrain(entry.spec, uploadSignedInAt)
+    }
+    if (specsToEnqueue.some(entry => drafts.get(entry.draftId) !== entry.draft)) {
+      throw new Error('A draft changed while queuing. Refresh the job list.')
     }
 
     beginDraftQueueTransaction({
@@ -458,7 +464,7 @@ export function setupJobIpcHandlers(): void {
       queuedJobIds: specsToEnqueue.map((entry) => entry.spec.id)
     })
     try {
-      queueManager.addManyToQueue(specsToEnqueue.map((entry) => entry.spec))
+      queueManager.addManyToQueue(specsToEnqueue.map((entry) => entry.spec), uploadSignedInAt)
     } catch (error) {
       finishDraftQueueTransaction()
       throw error
@@ -559,8 +565,8 @@ export function setupJobIpcHandlers(): void {
     }
   })
 
-  ipcMain.handle('jobs:retry', async (_event, jobId: string) => {
-    const runtime = queueManager.retryJob(jobId)
+  ipcMain.handle('jobs:retry', async (_event, jobId: string, signedInAt?: string) => {
+    const runtime = queueManager.retryJob(jobId, signedInAt)
     if (runtime) {
       void queueManager.startQueue()
     }

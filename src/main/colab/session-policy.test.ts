@@ -108,7 +108,7 @@ describe('GPU options', () => {
   it('lists auto first and prices only what was measured', () => {
     const options = buildGpuOptions(paid, 'pro')
     expect(options.map((option) => option.id)).toEqual(['auto', 'T4', 'T4-highmem', 'L4', 'A100', 'H100'])
-    expect(options[0]).toEqual({ id: 'auto', label: 'Automatic (T4)', computeUnitsPerHour: 1.32, eligible: true })
+    expect(options[0]).toEqual({ id: 'auto', label: 'Automatic (recommended)', computeUnitsPerHour: 2.73, eligible: true })
     expect(options.find((option) => option.id === 'L4')?.computeUnitsPerHour).toBe(2.73)
     expect(options.find((option) => option.id === 'A100')?.computeUnitsPerHour).toBeNull()
     expect(options.find((option) => option.id === 'H100')?.eligible).toBe(false)
@@ -116,12 +116,14 @@ describe('GPU options', () => {
   })
 
   it('asks for the preferred GPU first and T4 as the fallback', () => {
-    expect(resolveGpuCandidates(paid, 'auto').map((key) => key.accelerator)).toEqual(['T4'])
-    expect(resolveGpuCandidates(paid, 'L4').map((key) => key.accelerator)).toEqual(['L4', 'T4'])
-    expect(resolveGpuCandidates(paid, 'T4-highmem').map((key) => key.shape)).toEqual(['SHAPE_HIGHMEM', 'SHAPE_STANDARD'])
-    // Not eligible or unknown: the cheapest eligible GPU.
-    expect(resolveGpuCandidates(paid, 'H100').map((key) => key.accelerator)).toEqual(['T4'])
-    expect(resolveGpuCandidates([spec('T4', 'SHAPE_STANDARD', false)], 'auto')).toEqual([])
+    expect(resolveGpuCandidates(paid, 'auto').map(key => key.accelerator)).toEqual(['L4', 'T4'])
+    expect(resolveGpuCandidates([spec('L4')], 'auto').map(key => key.accelerator)).toEqual(['L4'])
+    expect(resolveGpuCandidates([spec('L4', 'SHAPE_STANDARD', false), spec('T4')], 'auto').map(key => key.accelerator)).toEqual(['T4'])
+    expect(resolveGpuCandidates(paid, 'L4').map(key => key.accelerator)).toEqual(['L4', 'T4'])
+    expect(resolveGpuCandidates(paid, 'T4').map(key => key.accelerator)).toEqual(['T4'])
+    expect(resolveGpuCandidates(paid, 'T4-highmem').map(key => key.shape)).toEqual(['SHAPE_HIGHMEM', 'SHAPE_STANDARD'])
+    expect(resolveGpuCandidates(paid, 'H100').map(key => key.accelerator)).toEqual(['L4', 'T4'])
+    expect(resolveGpuCandidates([spec('T4', 'SHAPE_STANDARD', false), spec('A100'), spec('L4', 'SHAPE_HIGHMEM')], 'auto')).toEqual([])
   })
 
   it('reads the plan and its session limit', () => {

@@ -7,10 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Choose **Training location** in Settings or the status bar. **Both** can train two jobs at once, one on this computer and one on Google Colab. Changing the location redirects waiting jobs and leaves active runs alone.
+
 ### Changed
 
+- Drafts and batches use the queue's current location, including copies of older Colab jobs. NAM-BOT asks before making waiting local jobs eligible to upload audio to Google and use paid compute units.
+- Google sign-in has a new confirmation page. Automatic GPU selection tries a standard L4 first, then a T4. The status bar shows where each active job is training.
 - NAM-BOT no longer runs its environment checks at launch, which started about ten Conda and Python processes each time. The Dashboard and status bar show the last saved results with the date they were checked, and opening Diagnostics runs fresh checks.
 - A2 jobs read the installed NAM version themselves when they start, instead of waiting for Diagnostics to run.
+
+### Fixed
+
+- NAM-BOT tracks late GPU allocations after cancellation and keeps checking until it can confirm cleanup. Simultaneous local and Colab runs keep their results separate even when they share a name and output folder.
 
 ## [0.7.1] - 2026-10-30
 

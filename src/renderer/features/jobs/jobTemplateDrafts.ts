@@ -23,6 +23,7 @@ function getOutputStem(outputAudioPath: string, outputFileName?: string): string
 
 export function buildDraftFromTemplateForOutput(options: BuildTemplateDraftOptions): DraftInput {
   const template = cloneJson(options.template)
+  delete template.trainingTarget
   const outputStem = getOutputStem(options.outputAudioPath, options.outputFileName)
   const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...draftInput } = template
   const outputRootFollowsAudio = template.outputRootDirIsDefault
@@ -48,6 +49,7 @@ export function buildDraftFromTemplateForOutput(options: BuildTemplateDraftOptio
 
 export function buildDraftFromFrozenJob(frozenJob: JobSpec): DraftInput {
   const template = cloneJson(frozenJob)
+  delete template.trainingTarget
   const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...draftInput } = template
 
   return {

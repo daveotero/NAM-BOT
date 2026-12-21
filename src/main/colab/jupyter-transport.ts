@@ -187,6 +187,7 @@ export class JupyterRuntimeClient {
   /** One request to the runtime's Jupyter server, answered in full within timeoutMs or failed. */
   private async fetchRuntime(path: string, timeoutMs: number, init?: RequestInit, attempt = 0): Promise<BufferedResponse> {
     const info = await this.connection.get(attempt > 0)
+    init?.signal?.throwIfAborted()
     const headers = new Headers(init?.headers)
     headers.set(PROXY_TOKEN_HEADER, info.token)
     const response = await fetchBuffered(`${info.url.replace(/\/$/, '')}/${path}`, { ...init, headers }, timeoutMs,
@@ -252,12 +253,14 @@ export class JupyterRuntimeClient {
     }), `Uploading ${remotePath}`)
   }
 
-  async uploadFile(localPath: string, remotePath: string, onProgress?: (sentBytes: number, totalBytes: number) => void): Promise<void> {
+  async uploadFile(localPath: string, remotePath: string, onProgress?: (sentBytes: number, totalBytes: number) => void, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
     const totalBytes = statSync(localPath).size
     const plan = planUploadChunks(totalBytes)
     const handle = openSync(localPath, 'r')
     try {
       for (const piece of plan) {
+        signal?.throwIfAborted()
         const buffer = Buffer.alloc(piece.end - piece.start)
         readSync(handle, buffer, 0, buffer.length, piece.start)
         const body: Record<string, unknown> = { type: 'file', format: 'base64', content: buffer.toString('base64') }
@@ -268,8 +271,9 @@ export class JupyterRuntimeClient {
         this.expectOk(await this.fetchRuntime(`api/contents/${encodeContentsPath(remotePath)}`, this.timeouts.uploadChunkMs, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
+          body: JSON.stringify(body), signal
         }), `Uploading ${remotePath}`)
+        signal?.throwIfAborted()
         onProgress?.(piece.end, totalBytes)
       }
     } finally {
@@ -334,11 +338,15 @@ export class JupyterRuntimeClient {
 
   async getKernelState(kernelId: string): Promise<string | null> {
     const response = await this.fetchRuntime(`api/kernels/${kernelId}`, this.timeouts.controlMs)
-    if (!response.ok) {
-      return null
+    // fetchRuntime already refreshed the proxy token and retried a 404 once.
+    // Only a confirmed absence may cause the engine to discard a saved kernel.
+    if (response.status === 404) return null
+    const payload = this.parseJson(this.expectOk(response, 'Checking the Jupyter kernel'))
+    if (isRecord(payload) && (payload.id === undefined || payload.id === kernelId)) {
+      const state = payload.execution_state
+      if (state === 'busy' || state === 'idle' || state === 'starting' || state === 'dead') return state
     }
-    const payload = this.parseJson(response)
-    return isRecord(payload) && typeof payload.execution_state === 'string' ? payload.execution_state : null
+    throw new Error('Jupyter did not return a recognized state for the requested kernel')
   }
 
   async interruptKernel(kernelId: string): Promise<void> {

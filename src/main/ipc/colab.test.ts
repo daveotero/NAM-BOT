@@ -142,11 +142,11 @@ describe('Colab IPC', () => {
     colab.initializeColab()
     colab.setupColabIpcHandlers()
 
-    await call('saveSettings', { ...DEFAULT_COLAB_SETTINGS, keepWarmMinutes: 500 })
+    await call('saveSettings', { ...DEFAULT_COLAB_SETTINGS, trainingLocation: 'both', keepWarmMinutes: 500 })
 
     expect(service.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ keepWarmMinutes: 120 }))
     expect(colab.getColabSettings().keepWarmMinutes).toBe(120)
-    await expect(call('getSettings')).resolves.toMatchObject({ keepWarmMinutes: 120 })
+    await expect(call('getSettings')).resolves.toMatchObject({ keepWarmMinutes: 120, trainingLocation: 'local' })
   })
 
   it('pushes status and sign-in events to every live window', async () => {

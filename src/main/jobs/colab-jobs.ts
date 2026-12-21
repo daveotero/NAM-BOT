@@ -30,8 +30,8 @@ export function isColabWaitingPhase(phase: ColabSessionPhase): boolean {
   return WAITING_PHASES.includes(phase)
 }
 
-export function isColabAssignedPhase(phase: ColabSessionPhase): boolean {
-  return ASSIGNED_PHASES.includes(phase)
+export function isColabAssignedPhase(phase: string): boolean {
+  return ASSIGNED_PHASES.some(assigned => assigned === phase)
 }
 
 /** Where this run trains: the run's own record wins (it says 'local' after a fallback), then the job's choice. */

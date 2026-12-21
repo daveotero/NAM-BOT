@@ -8,7 +8,8 @@ import { BrowserWindow, ipcMain, safeStorage, shell } from 'electron'
 import log from 'electron-log/main'
 import { createColabTrainingService } from '../colab'
 import { resolveColabOAuthClient } from '../persistence/colab-oauth-client'
-import { getColabService, getColabSettings, setColabService, setColabSettings } from '../persistence/colab-service-registry'
+import { getColabService, getColabSettings, isColabSigningOut, setColabService, setColabSettings, setColabSigningOut } from '../persistence/colab-service-registry'
+import { normalizeColabSettings } from '../types/colab'
 import { createColabStateStore, getColabTokenFilePath, loadColabSettings, saveColabSettings } from '../persistence/colab-settings-store'
 import { createColabTokenStore } from '../persistence/colab-token-store'
 import type {
@@ -180,7 +181,13 @@ export function setupColabIpcHandlers(): void {
     getColabService()?.cancelSignIn()
   })
   handle('signOut', async (): Promise<void> => {
-    await getColabService()?.signOut()
+    if (isColabSigningOut()) return
+    setColabSigningOut(true)
+    try {
+      await getColabService()?.signOut()
+    } finally {
+      setColabSigningOut(false)
+    }
   })
   handle('getStatus', (): ColabSessionStatus => getColabService()?.getStatus() ?? unavailableStatus())
   handle('listGpuOptions', async (): Promise<ColabGpuOption[]> => {
@@ -191,7 +198,10 @@ export function setupColabIpcHandlers(): void {
     await getColabService()?.releaseRuntime()
   })
   handle('getSettings', (): ColabSettings => getColabSettings())
-  handle('saveSettings', (settings: unknown): ColabSettings => applyColabSettings(settings))
+  // Only the queue can change routing. A delayed GPU/settings save cannot bypass consent.
+  handle('saveSettings', (settings: unknown): ColabSettings => applyColabSettings({
+    ...normalizeColabSettings(settings), trainingLocation: getColabSettings().trainingLocation
+  }))
 }
 
 /**

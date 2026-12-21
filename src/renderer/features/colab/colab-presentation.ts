@@ -1,3 +1,5 @@
+import { colabGpuOrder } from '../../../shared/colab-gpu'
+
 import type { DiagnosticSummary } from '../../components/DiagnosticSummaryCard'
 import type {
   ColabAuthState,
@@ -8,6 +10,8 @@ import type {
   ColabSettings,
   ColabTier
 } from '../../state/colab-api'
+
+export const BOTH_TRAINING_HINT = 'Each job runs once on the next available device: this computer or one Colab GPU. Separate jobs can run in parallel. NAM-BOT uploads audio for Colab jobs to Google and may use paid compute units.'
 
 export type ColabTone = 'info' | 'active' | 'ready' | 'error' | 'muted'
 
@@ -167,8 +171,10 @@ export interface ColabGpuChoice {
 
 /** The GPU select's options, including a saved choice that Google no longer offers. */
 export function buildGpuChoices(options: ColabGpuOption[], preferredGpu: string, tier: ColabTier): ColabGpuChoice[] {
-  const choices: ColabGpuChoice[] = [{ value: 'auto', label: 'Automatic (cheapest available)', disabled: false }]
+  const disabled = options.some(option => option.id === 'auto' && !option.eligible)
+  const choices: ColabGpuChoice[] = [{ value: 'auto', label: disabled ? 'Automatic (unavailable)' : 'Automatic (recommended)', disabled }]
   for (const option of options) {
+    if (option.id === 'auto') continue
     choices.push({ value: option.id, label: formatGpuOptionLabel(option, tier), disabled: !option.eligible })
   }
   if (preferredGpu !== 'auto' && !options.some((option) => option.id === preferredGpu)) {
@@ -177,13 +183,11 @@ export function buildGpuChoices(options: ColabGpuOption[], preferredGpu: string,
   return choices
 }
 
-/** True when the saved GPU cannot be used and Automatic will be used in its place. */
+/** True when the saved GPU choice is unavailable to this sign-in. */
 export function isPreferredGpuUnavailable(options: ColabGpuOption[], preferredGpu: string): boolean {
-  if (preferredGpu === 'auto' || options.length === 0) {
-    return false
-  }
+  if (options.length === 0) return false
   const match = options.find((option) => option.id === preferredGpu)
-  return !match || !match.eligible
+  return match ? !match.eligible : preferredGpu !== 'auto'
 }
 
 export function getAccountLine(authState: ColabAuthState): string {
@@ -223,7 +227,7 @@ export function getColabAvailability({ available, authState, settings }: ColabAv
     return { usable: false, reason: 'Your Google sign-in expired. Sign in again to train on Colab.', fix: 'sign-in' }
   }
   if (authState.status !== 'signed-in') {
-    return { usable: false, reason: 'Sign in with Google to train on Colab.', fix: 'sign-in' }
+    return { usable: false, reason: 'Colab is not connected.', fix: 'sign-in' }
   }
   if (!settings.enabled) {
     return { usable: false, reason: 'Google Colab training is turned off in Settings.', fix: 'enable' }
@@ -261,21 +265,20 @@ export function getColabDiagnosticSummary({ available, authState, settings, stat
     return {
       title,
       status: 'skip',
-      label: 'Not Set Up',
-      detail: 'Optional. Sign in with Google in Settings to train on a free Google GPU instead of this computer.',
+      label: 'Not connected',
+      detail: '',
       checkedAt: null
     }
   }
-  const account = authState.account.email ?? 'Google account'
   const tier = getColabTierLabel(authState.account.tier)
+  const detail = status.runtime ? `${tier} · ${status.runtime.gpu}` : tier
   if (!settings.enabled) {
-    return { title, status: 'warn', label: 'Turned Off', detail: `${account} (${tier}) is signed in, but Colab training is turned off in Settings.`, checkedAt: null }
+    return { title, status: 'skip', label: 'Training off', detail, checkedAt: null }
   }
-  if (status.phase === 'error') {
-    return { title, status: 'warn', label: 'Check Status', detail: getColabStatusMessage(status), checkedAt: null }
+  if (status.phase === 'error' || status.guidance?.severity === 'error') {
+    return { title, status: 'warn', label: 'Needs attention', detail, checkedAt: null }
   }
-  const session = status.phase === 'idle' ? 'No GPU in use.' : getColabStatusMessage(status)
-  return { title, status: 'pass', label: `${tier} Ready`, detail: `${account}. ${session}`, checkedAt: null }
+  return { title, status: 'pass', label: status.phase === 'idle' ? 'Connected' : getColabPhaseLabel(status.phase), detail, checkedAt: null }
 }
 
 /** A plain statement of what the signed-in plan gives, from what NAM-BOT measured on Colab. */
@@ -283,22 +286,25 @@ export function getTierStatement(tier: ColabTier | null): string {
   if (tier === 'pro' || tier === 'pro_plus') {
     return 'Your plan can use faster GPUs, when Google has them, and spends compute units while a GPU is assigned. NAM-BOT cannot read your unit balance.'
   }
-  return 'A free Google account can use a T4 GPU when Google has one for you, and spends nothing. In testing, a 200-epoch A2 run took about 26 minutes. Google limits free use and may refuse or stop a run; NAM-BOT waits and tries again by itself.'
+  return 'Google decides which GPUs are available and may refuse or stop a free run. Automatic tries L4 first when eligible, then T4. NAM-BOT retries when possible.'
 }
 
 /** What a paid account spends an hour on the chosen GPU; null for free accounts. */
-export function getUnitRateHint(options: ColabGpuOption[], preferredGpu: string, tier: ColabTier | null): string | null {
+export function getUnitRateHint(options: ColabGpuOption[], preferredGpu: string, tier: ColabTier | null, currentGpu?: string): string | null {
   if (tier !== 'pro' && tier !== 'pro_plus') {
     return null
   }
-  const eligible = options.filter((option) => option.eligible)
-  const chosen = eligible.find((option) => option.id === preferredGpu)
-  // Automatic asks for the cheapest GPU the plan allows.
-  const option = chosen ?? eligible
-    .filter((candidate) => candidate.computeUnitsPerHour !== null)
-    .sort((left, right) => (left.computeUnitsPerHour ?? 0) - (right.computeUnitsPerHour ?? 0))[0]
-  if (!option || option.computeUnitsPerHour === null) {
-    return null
+  const eligible = options.filter(option => option.eligible && option.id !== 'auto')
+  const ids = colabGpuOrder(eligible.map(option => option.id), preferredGpu)
+  const rate = (option: ColabGpuOption): string => option.computeUnitsPerHour === null
+    ? `${option.label}: rate unknown`
+    : `${option.label}: ~${formatUnitsPerHour(option.computeUnitsPerHour)} compute units/hour`
+  const current = options.find(option => option.label === currentGpu)
+  const next = ids.flatMap(id => eligible.filter(option => option.id === id)).map(rate)
+  const prediction = next.join(' · If unavailable, ')
+  if (currentGpu) {
+    const active = `In use: ${current ? rate(current) : `${currentGpu}: rate unknown`}`
+    return prediction && current?.id !== ids[0] ? `${active}. New session: ${prediction}` : active
   }
-  return `${option.label} uses about ${formatUnitsPerHour(option.computeUnitsPerHour)} compute units an hour.`
+  return prediction || (options.length ? 'No eligible GPU for this selection.' : null)
 }
