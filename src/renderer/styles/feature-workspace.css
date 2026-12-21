@@ -146,6 +146,7 @@
 .property-control { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .property-control .form-input, .property-control .form-select { width: 100%; }
 .property-workspace .property-hint, .property-note { margin: 0; color: var(--text-steel); font-size: var(--text-secondary); line-height: 1.5; }
+.property-workspace .colab-idle-warning { color: var(--neon-gold); }
 .property-note { margin: 0 0 var(--space-4); }
 .property-input-action { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: 6px; }
 .property-input-action .form-input { min-width: 0; }

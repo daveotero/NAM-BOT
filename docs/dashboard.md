@@ -34,6 +34,10 @@ If a run stops responding, the card can offer **Force Stop**. Stop controls disa
 
 ## Google Colab session (in development)
 
+The **Google Colab** tile is always in the Diagnostics summary. **Not connected** is normal if you train locally. Select **Set up Colab** to open Settings. When connected, the tile shows the plan and session state, including the assigned GPU when known. Open Diagnostics for account and session details.
+
+The status bar shows **Training location** for the queue separately from local backend health and the device for each active run. Select it to change where waiting jobs train or sign in to Google. A Colab run can still be finishing after you switch to **This computer**. Local fallback appears beside the device.
+
 *Not in a released version yet.* A Colab run appears under **Active Training** with its Colab status on the card, and can run at the same time as a local run. A separate **Google Colab** panel appears for what no job card shows: an idle GPU (with a countdown and **Release Now**; about 30 seconds on free plans), a training left running from before a restart, a problem with no job attached, or an expired sign-in (**Sign In Again**). The panel is hidden when there is nothing to report. See [what NAM-BOT does while you wait](colab-training.md#what-nam-bot-does-while-you-wait).
 
 ## Lifetime training record
@@ -60,7 +64,7 @@ If the record file is damaged, NAM-BOT restores its backup copy. If neither copy
 
 ## Check environment health
 
-The four **Diagnostics** tiles summarize Backend, Accelerator, Training Launch, and NAM Version. The Dashboard does not run these checks. Each check starts Conda and Python, so at launch the tiles show the last saved results, with the date they were checked. **PASS** means a check is ready, **CHECK** needs attention, **FAIL** reports a failed check, and **SKIP** means there is no result yet. A tile reads **Not checked** until a check has run for the current environment.
+The four local **Diagnostics** tiles summarize Backend, Accelerator, Training Launch, and NAM Version. The Dashboard does not run these checks. Each check starts Conda and Python, so at launch the tiles show the last saved results, with the date they were checked. **PASS** means a check is ready, **CHECK** needs attention, **FAIL** reports a failed check, and **SKIP** means there is no result yet. A tile reads **Not checked** until a check has run for the current environment.
 
 Choose **Open diagnostics** for repair steps, fresh checks, and troubleshooting exports. Opening it runs any check that has not run this session. The [Diagnostics guide](diagnostics.md) explains what each check covers.
 

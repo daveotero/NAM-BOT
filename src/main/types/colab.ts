@@ -1,6 +1,7 @@
 // Shared contract for Colab remote training. Owned by the Colab core (src/main/colab).
 // Everything here is Electron-free so the renderer, preload, IPC and the queue can import it.
-import type { JobSpec, TrainingPresetFile } from './jobs'
+import type { JobSpec, JobTrainingTarget, TrainingPresetFile } from './jobs'
+import { normalizeJobTrainingTarget } from '../../shared/training'
 
 /** Workspace copy of the remote training tree, kept separate from published results. */
 export const COLAB_RESUME_DIR = 'colab-resume'
@@ -74,6 +75,8 @@ export interface ColabRuntimeInfo {
 }
 
 export interface ColabSessionStatus {
+  /** A canceled creation has not yet been ruled out or confirmed released. */
+  cleanupPending?: boolean
   phase: ColabSessionPhase
   jobId: string | null
   runtime: ColabRuntimeInfo | null
@@ -94,7 +97,9 @@ export interface ColabSessionStatus {
 // ---------------------------------------------------------------------------------------
 
 export interface ColabSettings {
+  /** Retain the opt-out on older signed-in profiles until explicitly restored. */
   enabled: boolean
+  trainingLocation: JobTrainingTarget
   /** 'auto' or a ColabGpuOption id. */
   preferredGpu: string
   /** Keep the runtime after the queue empties; 0 = release at once. */
@@ -108,6 +113,7 @@ export interface ColabSettings {
 
 export const DEFAULT_COLAB_SETTINGS: ColabSettings = {
   enabled: false,
+  trainingLocation: 'local',
   preferredGpu: 'auto',
   keepWarmMinutes: 10,
   maxQueueWaitMinutes: 0,
@@ -124,6 +130,8 @@ export function normalizeColabSettings(value: unknown): ColabSettings {
     typeof candidate === 'number' && Number.isFinite(candidate) ? Math.min(max, Math.max(0, Math.round(candidate))) : fallback
   return {
     enabled: typeof source.enabled === 'boolean' ? source.enabled : DEFAULT_COLAB_SETTINGS.enabled,
+    // The old editor default never authorized uploads for existing local work.
+    trainingLocation: normalizeJobTrainingTarget(source.trainingLocation),
     preferredGpu: typeof source.preferredGpu === 'string' && source.preferredGpu.trim().length > 0
       ? source.preferredGpu
       : DEFAULT_COLAB_SETTINGS.preferredGpu,
@@ -155,7 +163,16 @@ export function normalizeColabSettings(value: unknown): ColabSettings {
  * `ColabJobHandlers.onTerminalData`, as it does from the local PTY.
  */
 export interface ColabJobRequest {
+  /** Bound at queue approval; check again after waiting for a previous session. */
+  uploadSignedInAt?: string
+  resumePending?: boolean
+  /** A waiting job can gain or lose the local option without resetting its GPU wait. */
+  mayUseLocalLane?: () => boolean
   jobId: string
+  /** Bound to this queue attempt, including any wait for the previous job to stop. */
+  cancelSignal?: AbortSignal
+  /** A free local lane can claim a Both job only before its first GPU allocation. */
+  localReady?: AbortSignal
   /** The frozen job. Input/output audio paths and outputRootDir are local. */
   job: JobSpec
   /** The frozen preset used to build the NAM configs. */

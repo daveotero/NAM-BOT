@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from 'crypto'
 import { createServer, IncomingMessage, Server, ServerResponse } from 'http'
 import { AddressInfo } from 'net'
-import log from 'electron-log/main'
+import signInStyle from 'virtual:colab-page-style'
 import { fetchBuffered, OAUTH_REVOKE_TIMEOUT_MS, OAUTH_TOKEN_TIMEOUT_MS } from './network'
 
 export const COLAB_SCOPE = 'https://www.googleapis.com/auth/colaboratory'
@@ -172,9 +172,27 @@ async function postTokenEndpoint(body: Record<string, string>): Promise<TokenEnd
   return parseTokenResponse(payload)
 }
 
-function respondHtml(res: ServerResponse, status: number, message: string): void {
-  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' })
-  res.end(`<!doctype html><meta charset="utf-8"><title>NAM-BOT</title><body style="font-family:sans-serif;padding:2rem"><h2>NAM-BOT</h2><p>${message}</p></body>`)
+export function signInPage(success: boolean): string {
+  const title = success ? 'Signed in to Google Colab' : 'Sign-in incomplete'
+  const message = success ? 'You can close this tab and return to NAM-BOT.'
+    : 'Close this tab and return to NAM-BOT to try signing in again.'
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>${title} | NAM-BOT</title><style>${signInStyle}</style></head>
+    <body><main><span class="nam-bot-wordmark">NAM-BOT</span><h1>${title}</h1><p>${message}</p></main></body></html>`
+}
+
+function respondHtml(res: ServerResponse, success: boolean): Promise<void> {
+  if (res.destroyed) return Promise.resolve()
+  return new Promise(resolve => {
+    res.once('close', resolve)
+    res.writeHead(success ? 200 : 400, {
+      'Content-Type': 'text/html; charset=utf-8', Connection: 'close',
+      'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; font-src data:; frame-ancestors 'none'"
+    })
+    res.end(signInPage(success), resolve)
+  })
 }
 
 export async function authorizeWithLoopback(args: {
@@ -187,6 +205,7 @@ export async function authorizeWithLoopback(args: {
   signal?: AbortSignal
   /** Called with the sign-in URL before the browser is opened. */
   onAuthUrl?: (url: string) => void
+  onGranted: (tokens: StoredTokens) => void
 }): Promise<StoredTokens> {
   const pkce = createPkcePair()
   const state = base64Url(randomBytes(16))
@@ -211,6 +230,8 @@ export async function authorizeWithLoopback(args: {
     loginHint: args.loginHint
   })
 
+  let response: ServerResponse | undefined
+  let success = false
   try {
     args.onAuthUrl?.(authUrl)
     const code = await new Promise<string>((resolve, reject) => {
@@ -228,17 +249,16 @@ export async function authorizeWithLoopback(args: {
       args.signal?.addEventListener('abort', onAbort, { once: true })
       server.on('request', (req: IncomingMessage, res: ServerResponse) => {
         const result = interpretLoopbackCallback(req.url ?? '/', state)
-        if (result.kind === 'ignored') {
-          respondHtml(res, 404, 'Not found.')
+        if (response || result.kind === 'ignored') {
+          res.writeHead(404, { Connection: 'close' }).end()
           return
         }
+        response = res
         clearTimeout(timeout)
         if (result.kind === 'error') {
-          respondHtml(res, 400, `Sign-in was not completed (${result.error}). You can close this tab.`)
-          reject(new Error(`Google sign-in failed: ${result.error}`))
+          reject(new Error('Google sign-in was not completed.'))
           return
         }
-        respondHtml(res, 200, 'Signed in to Google Colab. You can close this tab and return to NAM-BOT.')
         resolve(result.code)
       })
       Promise.resolve(args.openUrl(authUrl)).catch((error: unknown) => {
@@ -258,9 +278,9 @@ export async function authorizeWithLoopback(args: {
     if (!tokens.refresh_token) {
       throw new Error('Google did not return a refresh token')
     }
-    log.info('Colab OAuth sign-in completed', { scope: tokens.scope })
+    args.signal?.throwIfAborted()
     const email = readIdTokenEmail(tokens.id_token)
-    return {
+    const granted = {
       refreshToken: tokens.refresh_token,
       accessToken: tokens.access_token,
       accessTokenExpiresAt: Date.now() + tokens.expires_in * 1000,
@@ -268,8 +288,12 @@ export async function authorizeWithLoopback(args: {
       obtainedAt: new Date().toISOString(),
       ...(email ? { email } : {})
     }
+    args.onGranted(granted)
+    success = true
+    return granted
   } finally {
     server.close()
+    if (response) await respondHtml(response, success)
     // A browser's keep-alive connection would otherwise hold the port open.
     server.closeAllConnections()
   }

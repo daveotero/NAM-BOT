@@ -98,7 +98,7 @@
   text-transform: uppercase;
   letter-spacing: .05em;
 }
-.app-status-bar button {
+.app-status-bar button:where(:not(.btn)) {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -112,8 +112,35 @@
   letter-spacing: inherit;
   cursor: pointer;
 }
-.app-status-bar button:hover { background: var(--bg-hover); color: var(--text-ash); }
+.app-status-bar button:where(:not(.btn)):hover { background: var(--bg-hover); color: var(--text-ash); }
 .app-status-bar .status-current-job { flex: 1; min-width: 0; }
+.app-status-bar .status-current-job:not(:has(.status-run)) { min-width: min-content; }
+.app-status-bar .status-default { color: var(--neon-cyan); }
+.app-status-bar:has(.status-run) .status-disconnected { display: block; }
+.status-picker { position: relative; display: flex; }
+.status-default[aria-expanded='true'] { background: var(--surface-selected); }
+.status-picker-options {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  z-index: 20;
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  width: min(264px, 100vw);
+  max-height: calc(100vh - 96px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  text-transform: none;
+  letter-spacing: normal;
+  background: var(--surface-panel);
+  border: 1px solid var(--border-dim);
+  border-top: 2px solid var(--neon-cyan);
+  box-shadow: 0 0 24px #0009;
+}
+.status-picker-options strong { color: var(--text-ash); }
+.status-run { display: flex; align-items: center; gap: var(--space-1); min-width: 0; flex: 1 1 auto; }
+.status-location { color: var(--text-ash); overflow-wrap: anywhere; text-align: left; }
 .status-job-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: none; }
 .status-activity { color: var(--neon-cyan); flex-shrink: 0; }
 .status-led { width: 5px; height: 5px; flex-shrink: 0; display: inline-block; background: currentColor; }
@@ -185,6 +212,12 @@
   .dashboard-panels { padding: var(--space-4); gap: 14px; }
   .console-counter { padding: 14px var(--space-3); }
 }
+@media (max-width: 1140px) {
+  .app-status-bar button:where(:not(.btn)) { padding-inline: var(--space-2); }
+  .status-disconnected { display: block; }
+  .status-job-name { display: none; }
+  .app-status-bar:has(.status-run) .status-accelerator { display: none; }
+}
 @media (max-width: 900px) {
   .recent-training-table :is(tbody, tr, td) { display: block; }
   .recent-training-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -201,6 +234,9 @@
 
   .console-counter { flex-direction: column; align-items: flex-start; }
   .status-accelerator { display: none !important; }
+  .app-status-bar:has(.status-run) { flex-wrap: wrap; }
+  .app-status-bar:has(.status-run) .status-current-job { flex-basis: 100%; order: 1; border-top: 1px solid var(--border-panel); }
+  .status-queue { margin-left: auto; }
 }
 @media (max-width: 650px) {
   .desktop-workspace .nav-sidebar { width: 135px; }
@@ -211,6 +247,5 @@
   .dashboard-panels { padding: var(--space-3); }
   .console-counter { padding: var(--space-3) 7px; }
   .console-counter > span { font-size: var(--text-secondary); letter-spacing: 0; }
-  .app-status-bar button { padding: 5px var(--space-2); font-size: var(--text-chrome); }
-  .status-job-name { display: none; }
+  .app-status-bar button:where(:not(.btn)) { padding: 5px var(--space-2); font-size: var(--text-chrome); }
 }

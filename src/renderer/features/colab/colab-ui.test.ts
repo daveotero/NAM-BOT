@@ -6,9 +6,9 @@ import { defaultJobSpec, type JobRuntimeState } from '../../../shared/training'
 import { DEFAULT_COLAB_SETTINGS, createIdleColabStatus, type ColabAuthState, type ColabSessionStatus } from '../../state/colab-api'
 import { ColabJobStatusView } from './ColabJobStatus'
 import { getColabDiagnosticRows, hasNoUsableLocalGpu } from './colab-diagnostics'
-import { buildGpuChoices, formatNextRetry, getColabAvailability, getUnitRateHint } from './colab-presentation'
+import { buildGpuChoices, formatNextRetry, getColabAvailability, getColabDiagnosticSummary, getUnitRateHint } from './colab-presentation'
 import { needsFreeTierNotice } from './free-tier-notice'
-import { getJobColabView } from './job-colab-view'
+import { getJobColabView, runtimeLocation } from './job-colab-view'
 import { getDisplayState, getStatusSentence } from '../jobs/job-helpers'
 
 (globalThis as unknown as { React: typeof React }).React = React
@@ -83,6 +83,11 @@ describe('Colab presentation', () => {
 
   it('reports Colab in diagnostics', () => {
     const base = { available: true, settings: enabled, status: createIdleColabStatus() }
+    expect(getColabDiagnosticSummary({ ...base, authState: { status: 'signed-out' } })).toMatchObject({ label: 'Not connected', status: 'skip' })
+    const status: ColabSessionStatus = { ...base.status, phase: 'training', jobId: 'job-1', runtime: { gpu: 'T4', id: 'fake', startedAt: '' } }
+    expect(getColabDiagnosticSummary({ ...base, authState: signedIn, status })).toMatchObject({ label: 'Training', detail: 'Free · T4' })
+    expect(runtimeLocation(buildRuntime({ status: 'running' }), status)).toBe('Google Colab T4')
+    expect(runtimeLocation(buildRuntime({ status: 'running', trainingTarget: 'local' }), status)).toBe('This computer')
     expect(getColabDiagnosticRows({ ...base, authState: { status: 'signed-out' } })).toHaveLength(1)
     expect(getColabDiagnosticRows({ ...base, authState: signedIn }).map((row) => row.title)).toEqual(['Sign-in', 'Plan', 'Colab training'])
     expect(getColabDiagnosticRows({ ...base, authState: { status: 'error', message: 'Expired', needsReauth: true } })[0].status).toBe('fail')
@@ -92,18 +97,19 @@ describe('Colab presentation', () => {
 })
 
 describe('free-tier notice and unit rates', () => {
-  const colabJob = buildRuntime().frozenJob
+
   const stub = (value: string | null): void => { vi.stubGlobal('window', { localStorage: { getItem: () => value } }) }
 
   it('asks once, only for a free account queueing a Colab job', () => {
     stub(null)
-    expect(needsFreeTierNotice([colabJob], signedIn)).toBe(true)
-    expect(needsFreeTierNotice([{ ...colabJob, trainingTarget: 'local' }], signedIn)).toBe(false)
-    expect(needsFreeTierNotice([colabJob], { status: 'signed-out' })).toBe(false)
-    expect(needsFreeTierNotice([colabJob], { status: 'signed-in', account: { email: null, tier: 'unknown', signedInAt: '' } })).toBe(true)
-    expect(needsFreeTierNotice([colabJob], { status: 'signed-in', account: { email: null, tier: 'pro', signedInAt: '' } })).toBe(false)
+    expect(needsFreeTierNotice('colab', signedIn)).toBe(true)
+    expect(needsFreeTierNotice('both', signedIn)).toBe(true)
+    expect(needsFreeTierNotice('local', signedIn)).toBe(false)
+    expect(needsFreeTierNotice('colab', { status: 'signed-out' })).toBe(false)
+    expect(needsFreeTierNotice('colab', { status: 'signed-in', account: { email: null, tier: 'unknown', signedInAt: '' } })).toBe(true)
+    expect(needsFreeTierNotice('colab', { status: 'signed-in', account: { email: null, tier: 'pro', signedInAt: '' } })).toBe(false)
     stub('true')
-    expect(needsFreeTierNotice([colabJob], signedIn)).toBe(false)
+    expect(needsFreeTierNotice('colab', signedIn)).toBe(false)
     vi.unstubAllGlobals()
   })
 
@@ -112,8 +118,11 @@ describe('free-tier notice and unit rates', () => {
       { id: 'l4', label: 'L4', computeUnitsPerHour: 2.73, eligible: true },
       { id: 't4', label: 'T4', computeUnitsPerHour: 1.32, eligible: true }
     ]
-    expect(getUnitRateHint(options, 'auto', 'pro')).toBe('T4 uses about 1.32 compute units an hour.')
-    expect(getUnitRateHint(options, 'l4', 'pro')).toBe('L4 uses about 2.73 compute units an hour.')
+    options.unshift({ id: 'auto', label: 'Automatic', computeUnitsPerHour: 2.73, eligible: true })
+    expect(buildGpuChoices(options, 'auto', 'pro').map(choice => choice.label)).toEqual(['Automatic (recommended)', 'L4 - 2.73 units/hour', 'T4 - 1.32 units/hour'])
+    expect(getUnitRateHint(options, 'auto', 'pro')).toBe('L4: ~2.73 compute units/hour · If unavailable, T4: ~1.32 compute units/hour')
+    expect(getUnitRateHint(options, 't4', 'pro')).toBe('T4: ~1.32 compute units/hour')
+    expect(getUnitRateHint(options, 'auto', 'pro', 'T4')).toMatch(/^In use: T4: ~1.32/)
     expect(getUnitRateHint(options, 'auto', 'free')).toBeNull()
   })
 })

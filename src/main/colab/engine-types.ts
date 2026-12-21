@@ -1,6 +1,6 @@
 // Seams between the Colab session engine and the outside world. The engine only talks to
 // these interfaces, so tests can drive it with a fake Colab, a fake transport and a fake clock.
-import type { ColabRuntime, ColabRuntimeSpec, ColabRuntimeSpecKey } from './colab-api'
+import type { ColabOperation, ColabRuntime, ColabRuntimeSpec, ColabRuntimeSpecKey, CreateRuntimeOptions } from './colab-api'
 import type { ContentsEntry, ExecuteResult } from './jupyter-transport'
 
 export interface Clock {
@@ -60,11 +60,12 @@ export interface ColabApi {
   listRuntimes(): Promise<ColabRuntime[]>
   /** Rejects with ColabApiError (status 404) when the runtime no longer exists. */
   getRuntime(name: string): Promise<ColabRuntime>
+  getOperation(name: string): Promise<ColabOperation>
   /** Succeeds when the runtime is already gone. */
   deleteRuntime(name: string): Promise<void>
   createRuntimeAndWait(
     spec: ColabRuntimeSpecKey,
-    options?: { runtimeId?: string; timeoutMs?: number; onStatus?: (message: string) => void; signal?: AbortSignal }
+    options?: CreateRuntimeOptions
   ): Promise<ColabRuntime>
 }
 

@@ -1,8 +1,11 @@
 import { memo, type JSX } from 'react'
 import { useAppStore } from '../state/store'
+import { useColabStore } from '../state/colab-store'
+import { runtimeLocation } from '../features/colab/job-colab-view'
 import { getProgressPercent, isActiveRuntime } from '../features/jobs/job-helpers'
 import { getTitleBarActivity } from './title-bar-state'
 import { formatCheckedAt } from './DiagnosticSummaryCard'
+import StatusTrainingLocation from './StatusTrainingLocation'
 
 interface AppStatusBarProps {
   onNavigate: (path: string) => void
@@ -14,15 +17,16 @@ function AppStatusBar({ onNavigate }: AppStatusBarProps): JSX.Element {
   const accelerator = useAppStore(state => state.acceleratorDiagnostics)
   const queue = useAppStore(state => state.queue)
   const control = useAppStore(state => state.queueControl)
+  const session = useColabStore(state => state.status)
   // One local and one Colab run can be active at the same time.
-  const activeRuns = queue.filter(job => isActiveRuntime(job.status))
-  const activeSummary = activeRuns.map(job => {
+  const activeRuns = queue.filter(job => isActiveRuntime(job.status)).map(job => {
     const percent = getProgressPercent(job)
-    return percent === null ? job.jobName : `${job.jobName} ${Math.round(percent)}%`
-  }).join(' · ')
+    return { id: job.jobId, name: job.jobName, target: runtimeLocation(job, session, true), progress: percent === null ? '' : `${Math.round(percent)}%` }
+  })
+  const activeSummary = activeRuns.map(run => `${run.target}: ${run.name} ${run.progress}`.trim()).join(' · ')
   const queued = queue.filter(job => job.status === 'queued').length
   const activity = getTitleBarActivity(queue, control)
-  const backendLabel = checking ? 'Checking backend' : validation ? validation.overallOk ? 'Backend ready' : 'Backend needs attention' : 'Backend not checked'
+  const backendLabel = checking ? 'Checking local backend' : validation ? validation.overallOk ? 'Local backend ready' : 'Local backend needs attention' : 'Local backend not checked'
   // At launch these are the last saved results, so the tooltip says how old they are.
   const backendTitle = !checking && validation ? `${backendLabel} (checked ${formatCheckedAt(validation.checkedAt)})` : backendLabel
   const acceleratorTitle = accelerator?.checkedAt ? `checked ${formatCheckedAt(accelerator.checkedAt)}` : undefined
@@ -32,15 +36,21 @@ function AppStatusBar({ onNavigate }: AppStatusBarProps): JSX.Element {
 
   return (
     <footer className="app-status-bar" aria-label="Application status">
+      <StatusTrainingLocation />
       <button className="status-backend" onClick={() => onNavigate('/diagnostics')} title={backendTitle}>
         <span className="status-led" data-tone={checking || !validation ? 'muted' : validation.overallOk ? 'ready' : 'warning'} aria-hidden="true" />
         {backendLabel}
       </button>
-      <button className="status-accelerator" onClick={() => onNavigate('/diagnostics')} title={acceleratorTitle}>{acceleratorLabel}</button>
+      <button className="status-accelerator" onClick={() => onNavigate('/diagnostics')} title={acceleratorTitle}>Local {acceleratorLabel}</button>
       <button className="status-current-job" onClick={() => onNavigate('/jobs')} title={activeRuns.length > 0 ? `${activity}: ${activeSummary}` : activity}>
         <span className="status-activity" role="status" aria-live="polite" aria-atomic="true">{activity}</span>
-        {activeRuns.length > 1 && <span>{activeRuns.length} runs</span>}
-        {activeRuns.length > 0 && <span className="status-job-name">{activeSummary}</span>}
+        {activeRuns.map(run => (
+          <span className="status-run" key={run.id}>
+            <span className="status-location">{run.target}</span>
+            <span className="status-job-name">{run.name}</span>
+            {run.progress && <span>{run.progress}</span>}
+          </span>
+        ))}
       </button>
       <button className="status-queue" onClick={() => onNavigate('/jobs')}>Queue: {queued}</button>
     </footer>

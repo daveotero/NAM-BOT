@@ -28,7 +28,7 @@ vi.mock('../backend/adapter', () => ({
   runNamFull: runNamFullMock
 }))
 
-import { resetColabRegistry, setColabService, setColabSettings } from '../persistence/colab-service-registry'
+import { getColabSettings, resetColabRegistry, setColabService, setColabSettings } from '../persistence/colab-service-registry'
 import { defaultSettings } from '../types'
 import {
   DEFAULT_COLAB_SETTINGS,
@@ -151,9 +151,9 @@ class FakeColabService implements ColabTrainingService {
   }
 }
 
-function writeNamModel(filePath: string): void {
+function writeNamModel(filePath: string, weights: number[] = []): void {
   mkdirSync(dirname(filePath), { recursive: true })
-  writeFileSync(filePath, JSON.stringify({ version: '0.0.0', architecture: 'WaveNet', config: {}, weights: [], metadata: {} }), 'utf-8')
+  writeFileSync(filePath, JSON.stringify({ version: '0.0.0', architecture: 'WaveNet', config: {}, weights, metadata: {} }), 'utf-8')
 }
 
 /** What the real service does once Colab hands over a GPU: report, stream, mirror the results, finish. */
@@ -209,6 +209,7 @@ function trainLocally(): void {
 const queuePath = (): string => join(mockPaths.userDataPath, 'queue.json')
 const savedQueue = (): JobRuntimeState[] => JSON.parse(readFileSync(queuePath(), 'utf-8')) as JobRuntimeState[]
 
+const consent = '2026-12-10T09:00:00.000Z'
 let service: FakeColabService
 
 beforeEach(() => {
@@ -223,7 +224,7 @@ beforeEach(() => {
   detectNamVersionMock.mockResolvedValue(null)
   service = new FakeColabService()
   setColabService(service)
-  setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true })
+  setColabSettings({ ...DEFAULT_COLAB_SETTINGS, trainingLocation: 'colab', enabled: true })
 })
 
 afterEach(() => {
@@ -243,7 +244,7 @@ describe('training target routing', () => {
       handlers.onStarted({ runtime: { id: 'one', gpu: 'T4', startedAt: new Date().toISOString() }, resumed: false })
       handlers.onEpochProgress?.(3, 0.01)
     }
-    manager.addToQueue(job)
+    manager.addToQueue(job, undefined, consent)
     const processing = manager.startQueue()
     await vi.waitFor(() => expect(manager.getCurrentJob(job.id)?.esrHistory).toHaveLength(3))
     const { request, handlers, settle } = service.runs[0]
@@ -264,7 +265,7 @@ describe('training target routing', () => {
     const statuses: string[] = []
     manager.on('jobUpdated', (runtime: JobRuntimeState) => statuses.push(runtime.status))
     service.onRun = (run) => trainOnColab(service, run)
-    manager.addToQueue(job)
+    manager.addToQueue(job, undefined, consent)
 
     await manager.startQueue()
 
@@ -297,9 +298,10 @@ describe('training target routing', () => {
   it('trains jobs without a training target locally, including jobs and runs saved before Colab existed', async () => {
     const legacyJob: Record<string, unknown> = { ...buildJobSpec({ id: 'legacy' }) }
     delete legacyJob.trainingTarget
-    expect(normalizeJobSpec(legacyJob).trainingTarget).toBe('local')
-    expect(normalizeJobSpec({ ...legacyJob, trainingTarget: 'somewhere-else' }).trainingTarget).toBe('local')
-    expect(normalizeJobSpec({ ...legacyJob, trainingTarget: 'colab' }).trainingTarget).toBe('colab')
+    setColabSettings(DEFAULT_COLAB_SETTINGS)
+    expect(normalizeJobSpec(legacyJob).trainingTarget).toBeUndefined()
+    expect(normalizeJobSpec({ ...legacyJob, trainingTarget: 'somewhere-else' }).trainingTarget).toBeUndefined()
+    expect(normalizeJobSpec({ ...legacyJob, trainingTarget: 'colab' }).trainingTarget).toBeUndefined()
     writeFileSync(queuePath(), JSON.stringify([{ jobId: 'legacy', jobName: 'Legacy', status: 'queued', pid: null, frozenJob: legacyJob, userMessages: [] }]))
     const manager = createQueueManager()
     manager.setKnownNamVersion(defaultSettings, '0.13.0')
@@ -319,7 +321,7 @@ describe('training target routing', () => {
       run.handlers.onLatencyAnalysis?.({ ok: true, recommendedLatency: 41.6, inputVersion: '3.0.0', strongInputMatch: true, warnings: null, delays: [42], errorMessage: null, output: '' })
       trainOnColab(service, run)
     }
-    manager.addToQueue(buildJobSpec({ trainingOverrides: { latencyMode: 'auto', latencySamples: 0 } }))
+    manager.addToQueue(buildJobSpec({ trainingOverrides: { latencyMode: 'auto', latencySamples: 0 } }), undefined, consent)
 
     await manager.startQueue()
 
@@ -334,16 +336,406 @@ describe('training target routing', () => {
 
   it('only accepts a Colab job into the queue when NAM-BOT can start it by itself', async () => {
     const manager = createQueueManager()
-    await expect(manager.validateJobCanTrain(buildJobSpec())).resolves.toBeUndefined()
+    await expect(manager.validateJobCanTrain(buildJobSpec(), consent)).resolves.toBeUndefined()
     service.auth = { status: 'signed-out' }
     await expect(manager.validateJobCanTrain(buildJobSpec())).rejects.toThrow('Sign in to Google')
-    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: false })
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, trainingLocation: 'colab', enabled: false })
     await expect(manager.validateJobCanTrain(buildJobSpec())).rejects.toThrow('turned off')
     setColabService(null)
     await expect(manager.validateJobCanTrain(buildJobSpec())).rejects.toThrow('not available')
     // The local A2 version gate still applies to local jobs only.
+    setColabSettings(DEFAULT_COLAB_SETTINGS)
     manager.setKnownNamVersion(defaultSettings, '0.12.0')
     await expect(manager.validateJobCanTrain(buildJobSpec({ trainingTarget: 'local' }))).rejects.toThrow('0.13.0')
+  })
+})
+
+describe('live queue location', () => {
+  const changes = [
+    ['local', 'both'], ['local', 'colab'], ['colab', 'local'],
+    ['colab', 'both'], ['both', 'local'], ['both', 'colab']
+  ] as const
+
+  it.each(changes)('keeps restart pause through %s → %s and uses only the new lanes on resume', async (previous, location) => {
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true, trainingLocation: previous })
+    createQueueManager().addManyToQueue([buildJobSpec({ id: 'a' }), buildJobSpec({ id: 'b' })], consent)
+    const manager = createQueueManager()
+    manager.setKnownNamVersion(defaultSettings, '0.13.0')
+    trainLocally()
+    service.onRun = run => trainOnColab(service, run)
+    manager.changeTrainingLocation({ previous, location, signedInAt: consent, approvedJobIds: ['a', 'b'] })
+    expect(manager.getControlState().pauseReason).toBe('restart')
+    expect(savedQueue().map(job => job.trainingTarget)).toEqual([location, location])
+    expect(service.runs).toHaveLength(0)
+    expect(runNamFullMock).not.toHaveBeenCalled()
+    await manager.resumeQueue()
+    await vi.waitFor(() => expect(manager.getQueue().every(job => job.status === 'succeeded')).toBe(true), { timeout: 3000 })
+    expect(service.runs.length + runNamFullMock.mock.calls.length).toBe(2)
+    expect(service.runs).toHaveLength(location === 'both' ? 1 : location === 'local' ? 0 : 2)
+  })
+
+  it.each(changes)('fills added lanes and drains removed lanes once: %s → %s', async (previous, location) => {
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true, trainingLocation: previous })
+    const manager = createQueueManager()
+    manager.setKnownNamVersion(defaultSettings, '0.13.0')
+    const exits: Array<() => void> = []
+    runNamFullMock.mockImplementation(async (_settings, args, hooks) => {
+      writeNamModel(join(args.outputRootDir, 'model.nam'))
+      hooks.onStarted(123)
+      exits.push(() => hooks.onExit(0))
+      return { cancel: vi.fn(), forceKill: vi.fn(async () => true), forceKillSync: vi.fn() }
+    })
+    service.onRun = run => run.handlers.onStarted({ runtime: { id: 'gpu', gpu: 'L4', startedAt: consent }, resumed: false })
+    const ids = ['a', 'b', 'c']
+    manager.addManyToQueue(ids.map(id => buildJobSpec({ id, name: id })), consent)
+    const processing = manager.startQueue()
+    const running = (): JobRuntimeState[] => manager.getQueue().filter(job => job.status === 'running')
+    await vi.waitFor(() => expect(running()).toHaveLength(previous === 'both' ? 2 : 1))
+    const pinned = running().map(job => [job.jobId, job.trainingTarget, job.startedAt])
+    manager.changeTrainingLocation({ previous, location, signedInAt: consent, approvedJobIds: ids })
+    await vi.waitFor(() => expect(running()).toHaveLength(2))
+    expect(running().slice(0, pinned.length).map(job => [job.jobId, job.trainingTarget, job.startedAt])).toEqual(pinned)
+    expect(service.runs[0].request.cancelSignal?.aborted).toBe(false)
+    expect(service.cancelCalls).toEqual([])
+    trainLocally()
+    service.onRun = run => trainOnColab(service, run)
+    if (service.activeRun) trainOnColab(service, service.activeRun)
+    exits[0]()
+    await processing
+    await vi.waitFor(() => expect(manager.getQueue().every(job => job.status === 'succeeded')).toBe(true), { timeout: 3000 })
+    expect(service.runs.length + runNamFullMock.mock.calls.length).toBe(ids.length)
+    expect(service.maxConcurrentRuns).toBe(1)
+    expect(manager.getQueue()[2].trainingTarget).toBe(location === 'both' ? 'colab' : location)
+  })
+
+  it('rejects missing approval, a changed queue and a different sign-in before saving or dispatching', () => {
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true })
+    const manager = createQueueManager()
+    manager.addManyToQueue([buildJobSpec({ id: 'a' }), buildJobSpec({ id: 'b' })])
+    const before = savedQueue()
+    const change = { previous: 'local', location: 'both', signedInAt: consent, approvedJobIds: ['a'] } as const
+    for (const approvedJobIds of [[], ['a']]) {
+      expect(() => manager.changeTrainingLocation({ ...change, approvedJobIds })).toThrow('queue changed')
+    }
+    expect(() => manager.changeTrainingLocation({ ...change, signedInAt: 'other', approvedJobIds: ['a', 'b'] })).toThrow('Confirm')
+    expect(savedQueue()).toEqual(before)
+    expect(getColabSettings().trainingLocation).toBe('local')
+    expect(service.runs).toHaveLength(0)
+  })
+
+  it('redirects a slow local version check exactly once without launching NAM', async () => {
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true })
+    const manager = createQueueManager()
+    let finish = (): void => undefined
+    detectNamVersionMock.mockImplementation(() => new Promise(resolve => { finish = () => resolve('0.13.0') }))
+    service.onRun = run => trainOnColab(service, run)
+    manager.addToQueue(buildJobSpec({ id: 'a' }))
+    const processing = manager.startQueue()
+    manager.changeTrainingLocation({ previous: 'local', location: 'colab', approvedJobIds: ['a'], signedInAt: consent })
+    expect(service.runs).toHaveLength(0)
+    finish()
+    await processing
+    await vi.waitFor(() => expect(manager.getQueue()[0].status).toBe('succeeded'))
+    expect(service.runs).toHaveLength(1)
+    expect(runNamFullMock).not.toHaveBeenCalled()
+  })
+
+  it('waits for the local analyzer to release its workspace before rerouting to Colab', async () => {
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true })
+    const manager = createQueueManager()
+    manager.setKnownNamVersion(defaultSettings, '0.13.0')
+    let finish = (): void => undefined
+    analyzeNamLatencyMock.mockImplementation(() => new Promise(resolve => { finish = () => resolve({ ok: false }) }))
+    service.onRun = run => trainOnColab(service, run)
+    manager.addToQueue(buildJobSpec({ id: 'slow', trainingOverrides: { latencyMode: 'auto', latencySamples: 0 } }))
+    const processing = manager.startQueue()
+    await vi.waitFor(() => expect(analyzeNamLatencyMock).toHaveBeenCalledOnce())
+    const workspace = manager.getQueue()[0].workspaceDirectory
+    manager.changeTrainingLocation({ previous: 'local', location: 'colab', signedInAt: consent, approvedJobIds: ['slow'] })
+    expect(service.runs).toHaveLength(0)
+    finish()
+    await processing
+    await vi.waitFor(() => expect(manager.getQueue()[0].status).toBe('succeeded'))
+    expect(existsSync(workspace ?? '')).toBe(false)
+    expect(service.runs).toHaveLength(1)
+    expect(runNamFullMock).not.toHaveBeenCalled()
+  })
+
+  it('requires new consent when retrying historical local work under Both', () => {
+    const manager = createQueueManager()
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true })
+    const job = manager.addToQueue(buildJobSpec({ id: 'old' }))
+    job.status = 'failed'
+    manager.changeTrainingLocation({ previous: 'local', location: 'both', signedInAt: consent, approvedJobIds: [] })
+    expect(() => manager.retryJob('old')).toThrow('Confirm')
+    expect(manager.retryJob('old', consent)).toMatchObject({ trainingTarget: 'both', uploadSignedInAt: consent })
+    expect(manager.getQueue()[0].trainingTarget).toBe('local')
+  })
+
+  it('waits for confirmed cleanup on a removed Colab lane and ignores stale assignment events', async () => {
+    const manager = createQueueManager()
+    manager.setKnownNamVersion(defaultSettings, '0.13.0')
+    trainLocally()
+    manager.addToQueue(buildJobSpec(), undefined, consent)
+    const processing = manager.startQueue()
+    const [run] = service.runs
+    manager.changeTrainingLocation({ previous: 'colab', location: 'local', approvedJobIds: [] })
+    expect(run.request.cancelSignal?.aborted).toBe(true)
+    run.handlers.onStarted({ runtime: { id: 'late', gpu: 'L4', startedAt: consent }, resumed: false })
+    service.emitStatus({ cleanupPending: true, phase: 'error' })
+    run.settle(colabResult('canceled'))
+    await processing
+    expect(savedQueue()[0]).toMatchObject({ status: 'queued', awaitingColabRelease: true })
+    expect(runNamFullMock).not.toHaveBeenCalled()
+    service.emitStatus({ cleanupPending: false, phase: 'idle' })
+    await vi.waitFor(() => expect(manager.getQueue()[0].status).toBe('succeeded'))
+    expect(runNamFullMock).toHaveBeenCalledTimes(1)
+    expect(service.runs).toHaveLength(1)
+  })
+})
+
+describe('Both routing', () => {
+  beforeEach(() => setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true, trainingLocation: 'both' }))
+  const both = (id: string): JobSpec => buildJobSpec({ id, name: id, trainingTarget: 'both' })
+
+  it.each([
+    { copy: false, cloudFirst: true }, { copy: false, cloudFirst: false },
+    { copy: true, cloudFirst: true }, { copy: true, cloudFirst: false }
+  ])('Preview 39 duplicate Colab drafts: isolated RTX 3060 and L4 results, copy=$copy cloudFirst=$cloudFirst', async ({ copy, cloudFirst }) => {
+    const root = join(mockPaths.userDataPath, 'same-root')
+    const old = buildJobSpec({ name: 'Same capture', trainingTarget: 'colab', outputRootDir: root,
+      outputAudioPath: join(root, 'capture.wav'), copyFinalModelToOutputAudioFolder: copy })
+    const original = join(root, '2026-12-01-00-00-00-colab', 'Same capture.nam')
+    writeNamModel(original, [39])
+    const drafts = ['copy-a', 'copy-b'].map(id => normalizeJobSpec({ ...old, id }))
+    expect(drafts.every(draft => !draft.trainingTarget)).toBe(true)
+    const manager = createQueueManager()
+    manager.setKnownNamVersion(defaultSettings, '0.13.0')
+    inspectTorchRuntimeMock.mockResolvedValue({ deviceName: 'NVIDIA RTX 3060', cudaAvailable: true, cudaDeviceCount: 1 })
+    let finishLocal = (): void => undefined
+    runNamFullMock.mockImplementation(async (_settings, args, hooks) => {
+      hooks.onStarted(3060)
+      finishLocal = () => { writeNamModel(join(args.outputRootDir, 'model.nam'), [3060]); hooks.onExit(0) }
+      return { cancel: vi.fn(), forceKill: vi.fn(async () => true), forceKillSync: vi.fn() }
+    })
+    service.onRun = run => run.handlers.onStarted({ runtime: { id: 'gpu', gpu: 'L4', startedAt: consent }, resumed: false })
+    manager.addManyToQueue(drafts, consent)
+    const processing = manager.startQueue()
+    await vi.waitFor(() => expect(manager.getQueue().map(job => job.status)).toEqual(['running', 'running']))
+    const [local, remote] = manager.getQueue()
+    const [run] = service.runs
+    expect(run.request.jobId).toBe('copy-b')
+    const finishCloud = (): void => {
+      writeNamModel(join(run.request.outputRootDir, '2020-01-01-00-00-00', 'model.nam'), [4])
+      run.settle(colabResult('completed', { gpu: 'L4' }))
+    }
+    if (cloudFirst) {
+      finishCloud()
+      await vi.waitFor(() => expect(remote.status).toBe('succeeded'))
+      finishLocal()
+    } else {
+      finishLocal()
+      await vi.waitFor(() => expect(local.status).toBe('succeeded'))
+      finishCloud()
+    }
+    await processing
+    expect(runNamFullMock).toHaveBeenCalledOnce()
+    expect(service.runs).toHaveLength(1)
+    expect(local.workspaceDirectory).not.toBe(remote.workspaceDirectory)
+    expect(local.publishedModelPath).not.toBe(remote.publishedModelPath)
+    expect(local.trainingTarget).toBe('local')
+    expect(remote.trainingTarget).toBe('colab')
+    expect(local.deviceSummary?.deviceName).toBe('NVIDIA RTX 3060')
+    expect(remote.deviceSummary?.deviceName).toBe('L4 (Google Colab)')
+    expect(remote.colab?.gpu).toBe('L4')
+    expect(dirname(remote.publishedModelPath ?? '') === root).toBe(copy)
+    for (const [index, job] of [local, remote].entries()) {
+      expect(job.status).toBe('succeeded')
+      expect(JSON.parse(readFileSync(job.publishedModelPath ?? '', 'utf8')).weights).toEqual([index ? 4 : 3060])
+      if (copy) expect(dirname(job.publishedModelPath ?? '')).toBe(root)
+    }
+    expect(JSON.parse(readFileSync(original, 'utf8')).weights).toEqual([39])
+  })
+
+  it('requires fresh consent, access and authentication for individual and mixed queue actions', async () => {
+    const manager = createQueueManager()
+    await expect(manager.validateJobCanTrain(both('one'))).rejects.toThrow('Confirm')
+    expect(() => manager.addManyToQueue([buildJobSpec(), both('one')], 'old')).toThrow('Confirm')
+    service.auth = { status: 'signed-out' }
+    await expect(manager.validateJobCanTrain(both('one'), consent)).rejects.toThrow('Sign in')
+    expect(() => manager.addToQueue(both('one'), undefined, consent)).toThrow('Sign in')
+    expect(manager.getQueue()).toEqual([])
+  })
+
+  it('shares the readiness probe, prefers local on a tie and claims once across racing starts', async () => {
+    const manager = createQueueManager()
+    trainLocally()
+    detectNamVersionMock.mockResolvedValue('0.13.0')
+    manager.addManyToQueue([both('one'), both('two'), both('three')], consent)
+    service.onRun = run => {
+      expect(savedQueue().slice(0, 2).map(job => job.trainingTarget)).toEqual(['local', 'colab'])
+      service.emitStatus({ phase: 'starting-runtime', jobId: run.request.jobId })
+    }
+    const processing = Promise.all([manager.startQueue(), manager.startQueue(), manager.startQueue()])
+    await vi.waitFor(() => expect(manager.getQueue()[2].status).toBe('succeeded'))
+    expect(service.runs[0].request.localReady?.aborted).toBe(false)
+    trainOnColab(service, service.runs[0])
+    await processing
+    expect(detectNamVersionMock).toHaveBeenCalledTimes(1)
+    expect(runNamFullMock).toHaveBeenCalledTimes(2)
+    expect(service.runs.map(run => run.request.jobId)).toEqual(['two'])
+    expect(savedQueue().map(job => job.trainingTarget)).toEqual(['local', 'colab', 'local'])
+    expect(savedQueue().every(job => job.status === 'succeeded' && !job.frozenJob.trainingTarget)).toBe(true)
+  })
+
+  it('runs a single Both job locally after a restart and never uploads after a sign-in change', async () => {
+    const manager = createQueueManager()
+    manager.addToQueue(both('one'), undefined, consent)
+    const restored = createQueueManager()
+    restored.setKnownNamVersion(defaultSettings, '0.13.0')
+    trainLocally()
+    await restored.startQueue()
+    expect(restored.getQueue()[0]).toMatchObject({ status: 'queued', trainingTarget: 'both', uploadSignedInAt: consent })
+    await restored.resumeQueue()
+    await vi.waitFor(() => expect(restored.getQueue()[0].status).toBe('succeeded'))
+    restored.addManyToQueue([both('two'), both('three')], consent)
+    service.auth = { status: 'signed-in', account: { signedInAt: 'changed', email: null, tier: 'pro' } }
+    await restored.startQueue()
+    expect(service.runs).toHaveLength(0)
+    expect(runNamFullMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('returns an unassigned Both wait to local-first dispatch after a clean quit', async () => {
+    const manager = createQueueManager()
+    manager.addToQueue(both('waiting'), undefined, consent)
+    service.onRun = run => service.emitStatus({ jobId: run.request.jobId, phase: 'waiting-for-capacity' })
+    const processing = manager.startQueue()
+    await vi.waitFor(() => expect(service.activeRun?.request.jobId).toBe('waiting'))
+    expect(manager.getQueue()[0]).toMatchObject({ trainingTarget: 'colab', status: 'queued' })
+    manager.shutdownSync('quit')
+    expect(service.activeRun?.request.cancelSignal?.aborted).toBe(true)
+    service.activeRun?.settle(colabResult('canceled'))
+    await processing
+    expect(savedQueue()[0]).toMatchObject({ trainingTarget: 'both', uploadSignedInAt: consent, status: 'queued' })
+    const restored = createQueueManager()
+    restored.setKnownNamVersion(defaultSettings, '0.13.0')
+    trainLocally()
+    await restored.resumeQueue()
+    await vi.waitFor(() => expect(restored.getQueue()[0].status).toBe('succeeded'))
+    expect(runNamFullMock).toHaveBeenCalledTimes(1)
+    expect(service.runs).toHaveLength(1)
+  })
+
+  it('recovers old clean-quit records with cleared wait flags, keeping assigned and reconnecting jobs pinned', () => {
+    const manager = createQueueManager()
+    manager.addToQueue(both('waiting'), undefined, consent)
+    const [saved] = savedQueue()
+    const base = { ...saved, trainingTarget: 'colab', errorCategory: null }
+    writeFileSync(queuePath(), JSON.stringify([
+      base,
+      { ...base, jobId: 'assigned', colab: { gpu: 'L4' } },
+      { ...base, jobId: 'resuming', colab: { resumePending: true } },
+      { ...base, jobId: 'started', startedAt: consent },
+      { ...base, jobId: 'restarting', colab: { restartCount: 1 } }
+    ]))
+    expect(createQueueManager().getQueue().map(runtime => runtime.trainingTarget))
+      .toEqual(['both', 'colab', 'colab', 'colab', 'colab'])
+  })
+
+  it.each(['both', 'colab'] as const)('aborts the exact %s attempt on unqueue even when the service ignores cancelJob', async trainingTarget => {
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, trainingLocation: trainingTarget, enabled: true })
+    const manager = createQueueManager()
+    service.answersCancel = false
+    service.onRun = run => run.request.cancelSignal?.addEventListener('abort', () => run.settle(colabResult('canceled')))
+    manager.addToQueue(buildJobSpec({ id: 'removed', trainingTarget }), undefined, consent)
+    const processing = manager.startQueue()
+    await vi.waitFor(() => expect(service.runs).toHaveLength(1))
+    expect(manager.unqueueJob('removed')).not.toHaveProperty('trainingTarget')
+    expect(service.runs[0].request.cancelSignal?.aborted).toBe(true)
+    await processing
+    expect(manager.getQueue()).toEqual([])
+    expect(runNamFullMock).not.toHaveBeenCalled()
+  })
+
+  it.each([null, '0.12.0'])('uses only the single Colab lane with local NAM %s', async version => {
+    const manager = createQueueManager()
+    detectNamVersionMock.mockResolvedValue(version)
+    service.onRun = run => trainOnColab(service, run)
+    manager.addManyToQueue([both('one'), both('two')], consent)
+    await manager.startQueue()
+    expect(service.runs.map(run => run.request.jobId)).toEqual(['one', 'two'])
+    expect(service.maxConcurrentRuns).toBe(1)
+    expect(service.runs.every(run => !run.request.mayUseLocalLane?.())).toBe(true)
+    expect(runNamFullMock).not.toHaveBeenCalled()
+  })
+
+  it('does not dispatch an unqueued job when a pending NAM probe returns', async () => {
+    const manager = createQueueManager()
+    let finishProbe: (version: string) => void = () => undefined
+    detectNamVersionMock.mockImplementation(() => new Promise<string>(resolve => { finishProbe = resolve }))
+    manager.addToQueue(both('one'), undefined, consent)
+    const running = manager.startQueue()
+    expect(manager.unqueueJob('one')).not.toHaveProperty('trainingTarget')
+    finishProbe('0.13.0')
+    await running
+    expect(runNamFullMock).not.toHaveBeenCalled()
+    expect(service.runs).toHaveLength(0)
+  })
+
+  it('ignores old recipe choices and waits for a clean handoff before starting locally', async () => {
+    const manager = createQueueManager()
+    manager.setKnownNamVersion(defaultSettings, '0.13.0')
+    trainLocally()
+    manager.addManyToQueue([both('one'), buildJobSpec({ id: 'local', trainingTarget: 'local' })], consent)
+    const processing = manager.startQueue()
+    await vi.waitFor(() => expect(service.runs[0].request.localReady?.aborted).toBe(true))
+    const waiting = service.runs[0]
+    expect(waiting.request.jobId).toBe('local')
+    expect(runNamFullMock).toHaveBeenCalledTimes(1)
+    expect(savedQueue()[1]).toMatchObject({ status: 'queued', trainingTarget: 'colab' })
+    waiting.settle(colabResult('fallback-to-local', { gpu: null, message: 'Local ready.' }))
+    await processing
+    expect(runNamFullMock).toHaveBeenCalledTimes(2)
+    expect(existsSync(waiting.request.workspaceDir)).toBe(false)
+    expect(savedQueue()[1]).toMatchObject({ status: 'succeeded', trainingTarget: 'local' })
+  })
+
+  it('keeps pinned assignments and lets a faster Colab lane take the next independent job', async () => {
+    const manager = createQueueManager()
+    manager.setKnownNamVersion(defaultSettings, '0.13.0')
+    let finish = (): void => undefined
+    runNamFullMock.mockImplementation(async (_settings, args, hooks) => {
+      hooks.onStarted(123)
+      finish = (): void => {
+        writeNamModel(join(args.outputRootDir, 'model.nam'))
+        hooks.onExit(0)
+      }
+      return { cancel: vi.fn(), forceKill: vi.fn(async () => true), forceKillSync: vi.fn() }
+    })
+    service.onRun = run => trainOnColab(service, run)
+    manager.addManyToQueue([buildJobSpec({ id: 'local', trainingTarget: 'local' }), buildJobSpec(), both('last')], consent)
+    const processing = manager.startQueue()
+    await vi.waitFor(() => expect(manager.getQueue().map(job => job.status)).toEqual(['running', 'succeeded', 'succeeded']))
+    finish()
+    await processing
+    expect(service.runs.map(run => run.request.jobId)).toEqual(['colab-job', 'last'])
+    expect(service.maxConcurrentRuns).toBe(1)
+    expect(runNamFullMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('never moves an interrupted Colab run to local, even on a fallback response', async () => {
+    const manager = createQueueManager()
+    manager.addToQueue(both('one'), undefined, consent)
+    const [saved] = savedQueue()
+    writeFileSync(queuePath(), JSON.stringify([{ ...saved, status: 'running', trainingTarget: 'colab', startedAt: consent }]))
+    const restored = createQueueManager()
+    restored.setKnownNamVersion(defaultSettings, '0.13.0')
+    service.getResumableJobs = async () => ['one']
+    service.onRun = run => run.settle(colabResult('fallback-to-local'))
+    expect(await restored.reattachInterruptedColabJobs()).toEqual(['one'])
+    await vi.waitFor(() => expect(restored.getQueue()[0].status).toBe('failed'))
+    expect(service.runs[0].request.localReady).toBeUndefined()
+    expect(runNamFullMock).not.toHaveBeenCalled()
   })
 })
 
@@ -357,11 +749,12 @@ describe('waiting for a Colab GPU', () => {
       nextRetryAt, attempt: 2, guidance: { code: 'quota-exhausted', severity: 'info', title: 'Free GPU quota used up', body: 'NAM-BOT keeps trying.' }
     })
     trainLocally()
-    manager.addManyToQueue([buildJobSpec({ id: 'colab-first' }), buildJobSpec({ id: 'local-second', trainingTarget: 'local' })])
+    manager.addManyToQueue([buildJobSpec({ id: 'colab-first' }), buildJobSpec({ id: 'local-second', trainingTarget: 'local' })], consent)
     const colabStatuses: string[] = []
     manager.on('jobUpdated', (runtime: JobRuntimeState) => { if (runtime.jobId === 'colab-first') colabStatuses.push(runtime.status) })
 
     const running = manager.startQueue()
+    manager.changeTrainingLocation({ previous: 'colab', location: 'both', signedInAt: consent, approvedJobIds: [] })
     await vi.waitFor(() => expect(manager.getQueue()[1].status).toBe('succeeded'))
 
     const waiting = manager.getQueue()[0]
@@ -390,13 +783,13 @@ describe('waiting for a Colab GPU', () => {
       if (run.request.jobId === 'second') trainOnColab(service, run)
       else service.emitStatus({ phase: 'waiting-for-capacity', jobId: run.request.jobId, message: 'Waiting for a Colab GPU', nextRetryAt: null })
     }
-    manager.addManyToQueue([buildJobSpec({ id: 'first' }), buildJobSpec({ id: 'second' })])
+    manager.addManyToQueue([buildJobSpec({ id: 'first' }), buildJobSpec({ id: 'second' })], consent)
 
     const running = manager.startQueue()
     await vi.waitFor(() => expect(manager.getQueue()[0].colab?.waitingForGpu).toBe(true))
     const workspace = manager.getQueue()[0].workspaceDirectory ?? ''
     expect(existsSync(workspace)).toBe(true)
-    expect(manager.unqueueJob('first')).toMatchObject({ id: 'first', trainingTarget: 'colab' })
+    expect(manager.unqueueJob('first')).toMatchObject({ id: 'first' })
     await running
 
     expect(service.cancelCalls).toEqual(['first'])
@@ -404,16 +797,18 @@ describe('waiting for a Colab GPU', () => {
     expect(manager.getQueue().map((runtime) => [runtime.jobId, runtime.status])).toEqual([['second', 'succeeded']])
   })
 
-  it('unqueues a pending local version check and a Colab GPU request together', async () => {
+  it('unqueues a pending local version check and redirects the next job to Colab', async () => {
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true })
     const manager = createQueueManager()
     let finishProbe: (version: string) => void = () => undefined
     detectNamVersionMock.mockImplementation(() => new Promise<string>((resolve) => { finishProbe = resolve }))
     service.onRun = (run: FakeRun): void => {
       service.emitStatus({ phase: 'waiting-for-capacity', jobId: run.request.jobId, message: 'Waiting for a Colab GPU' })
     }
-    manager.addManyToQueue([buildJobSpec({ id: 'local', trainingTarget: 'local' }), buildJobSpec()])
+    manager.addManyToQueue([buildJobSpec({ id: 'local', trainingTarget: 'local' }), buildJobSpec()], consent)
 
     const running = manager.startQueue()
+    manager.changeTrainingLocation({ previous: 'local', location: 'colab', signedInAt: consent, approvedJobIds: ['local', 'colab-job'] })
     await vi.waitFor((): void => {
       expect(detectNamVersionMock).toHaveBeenCalledTimes(1)
       expect(manager.getQueue()[1].colab?.waitingForGpu).toBe(true)
@@ -435,13 +830,13 @@ describe('waiting for a Colab GPU', () => {
 
 describe('falling back to local training', () => {
   it('trains the job locally when Colab gives no GPU in time, and the record says so', async () => {
-    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true, maxQueueWaitMinutes: 30, fallbackToLocal: true })
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, trainingLocation: 'colab', enabled: true, maxQueueWaitMinutes: 30, fallbackToLocal: true })
     const manager = createQueueManager()
     manager.setKnownNamVersion(defaultSettings, '0.13.0')
     trainLocally()
     service.onRun = (run) => run.settle(colabResult('fallback-to-local', { message: 'Colab did not provide a GPU within 30 minutes', gpu: null }))
     const job = buildJobSpec()
-    manager.addToQueue(job)
+    manager.addToQueue(job, undefined, consent)
 
     await manager.startQueue()
 
@@ -450,7 +845,7 @@ describe('falling back to local training', () => {
     expect(runNamFullMock.mock.calls[0][1].outputRootDir).toBe(job.outputRootDir)
     expect(runtime.status).toBe('succeeded')
     expect(runtime.trainingTarget).toBe('local')
-    expect(runtime.frozenJob.trainingTarget).toBe('colab')
+    expect(runtime.frozenJob.trainingTarget).toBeUndefined()
     expect(runtime.colab?.fallback?.reason).toBe('Colab did not provide a GPU within 30 minutes.')
     expect(runtime.userMessages).toContain('Colab did not provide a GPU within 30 minutes. This job will train on this computer instead.')
     expect(runtime.publishedModelPath).toBe(join(job.outputRootDir, 'Colab Capture.nam'))
@@ -461,7 +856,7 @@ describe('falling back to local training', () => {
   it('fails honestly when the fallback is due but this computer cannot train', async () => {
     const manager = createQueueManager()
     service.onRun = (run) => run.settle(colabResult('fallback-to-local', { message: 'Colab did not provide a GPU within 30 minutes.', gpu: null }))
-    manager.addToQueue(buildJobSpec())
+    manager.addToQueue(buildJobSpec(), undefined, consent)
 
     await manager.startQueue()
 
@@ -482,7 +877,7 @@ describe('falling back to local training', () => {
         guidance: { code: 'reauth-required', severity: 'error', title: 'Sign in again', body: 'Open Settings and sign in to Google.' }
       }))
     }
-    manager.addManyToQueue([buildJobSpec({ id: 'first' }), buildJobSpec({ id: 'second' })])
+    manager.addManyToQueue([buildJobSpec({ id: 'first' }), buildJobSpec({ id: 'second' })], consent)
 
     await manager.startQueue()
 
@@ -492,13 +887,22 @@ describe('falling back to local training', () => {
     expect(second.status).toBe('succeeded')
   })
 
-  it('does not leave a Colab job waiting when Colab training is switched off or missing', async () => {
-    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: false })
+  it('blocks disconnected jobs at launch even with local capacity fallback enabled', async () => {
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, trainingLocation: 'colab', enabled: true, fallbackToLocal: true, maxQueueWaitMinutes: 5 })
     const manager = createQueueManager()
-    manager.addToQueue(buildJobSpec())
+    manager.addToQueue(buildJobSpec(), undefined, consent)
+    service.auth = { status: 'signed-out' }
     await manager.startQueue()
-    expect(manager.getQueue()[0]).toMatchObject({ status: 'failed', errorCategory: 'colab_unavailable' })
-    expect(manager.getQueue()[0].userMessages.at(-1)).toContain('turned off')
+    expect(manager.getQueue()[0]).toMatchObject({ status: 'queued', trainingTarget: 'colab' })
+    expect(service.runs).toHaveLength(0)
+  })
+
+  it('holds queued jobs without failing them when Colab training is switched off', async () => {
+    const manager = createQueueManager()
+    manager.addToQueue(buildJobSpec(), undefined, consent)
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, trainingLocation: 'colab', enabled: false })
+    await manager.startQueue()
+    expect(manager.getQueue()[0]).toMatchObject({ status: 'queued' })
     expect(service.runs).toHaveLength(0)
   })
 })
@@ -510,7 +914,7 @@ describe('stopping a Colab job', () => {
       service.emitStatus({ phase: 'starting-runtime', jobId: run.request.jobId, message: 'Starting the Colab runtime' })
       run.handlers.onStarted({ runtime: { id: 'runtime-1', gpu: 'T4', startedAt: new Date().toISOString() }, resumed: false })
     }
-    manager.addToQueue(buildJobSpec())
+    manager.addToQueue(buildJobSpec(), undefined, consent)
 
     const running = manager.startQueue()
     await vi.waitFor(() => expect(manager.getCurrentJob('colab-job')?.status).toBe('running'))
@@ -529,7 +933,7 @@ describe('stopping a Colab job', () => {
     const manager = createQueueManager()
     service.answersCancel = false
     service.onRun = (run) => run.handlers.onStarted({ runtime: { id: 'runtime-1', gpu: 'T4', startedAt: new Date().toISOString() }, resumed: false })
-    manager.addToQueue(buildJobSpec())
+    manager.addToQueue(buildJobSpec(), undefined, consent)
 
     const running = manager.startQueue()
     await vi.waitFor(() => expect(manager.getQueue()[0].status).toBe('running'))
@@ -551,7 +955,7 @@ describe('stopping a Colab job', () => {
       run.handlers.onStarted({ runtime: { id: 'runtime-1', gpu: 'T4', startedAt: new Date().toISOString() }, resumed: false })
       run.settle(colabResult('canceled', { message: 'The Colab runtime was released from Settings.' }))
     }
-    manager.addToQueue(buildJobSpec())
+    manager.addToQueue(buildJobSpec(), undefined, consent)
 
     await manager.startQueue()
 
@@ -589,7 +993,7 @@ describe('stopping a Colab job', () => {
       }
       return { modelPath, epoch: 10 }
     })
-    manager.addToQueue(job)
+    manager.addToQueue(job, undefined, consent)
 
     const running = manager.startQueue()
     await vi.waitFor(() => expect(manager.getCurrentJob(job.id)?.trainingControlReady).toBe(true))
@@ -616,7 +1020,7 @@ describe('several Colab jobs', () => {
       // Finish on a later tick so an overlapping hand-over would be caught.
       setTimeout(() => trainOnColab(service, run), 5)
     }
-    manager.addManyToQueue([buildJobSpec({ id: 'one', name: 'One' }), buildJobSpec({ id: 'two', name: 'Two' }), buildJobSpec({ id: 'three', name: 'Three' })])
+    manager.addManyToQueue([buildJobSpec({ id: 'one', name: 'One' }), buildJobSpec({ id: 'two', name: 'Two' }), buildJobSpec({ id: 'three', name: 'Three' })], consent)
 
     await manager.startQueue()
 
@@ -646,9 +1050,10 @@ describe('several Colab jobs', () => {
     manager.addManyToQueue([
       buildJobSpec({ id: 'on-colab', name: 'On Colab', outputRootDir: sharedOutput }),
       buildJobSpec({ id: 'on-this-computer', name: 'On This Computer', trainingTarget: 'local', outputRootDir: sharedOutput })
-    ])
+    ], consent)
 
     const running = manager.startQueue()
+    manager.changeTrainingLocation({ previous: 'colab', location: 'both', signedInAt: consent, approvedJobIds: [] })
     await vi.waitFor(() => expect(manager.getQueue().map((runtime) => runtime.status)).toEqual(['running', 'running']))
     expect(manager.getCurrentJob()?.jobId).toBe('on-this-computer')
     expect(manager.getCurrentJob('on-colab')?.status).toBe('running')
@@ -659,6 +1064,7 @@ describe('several Colab jobs', () => {
     expect(manager.getQueue()[1].status).toBe('running')
     exitLocal(0)
     await running
+    await vi.waitFor(() => expect(manager.getQueue()[1].status).toBe('succeeded'))
 
     // Sharing an output folder never mixes up the two runs' models.
     const [colab, local] = manager.getQueue()
@@ -674,7 +1080,7 @@ describe('app quit and restart with a Colab job in flight', () => {
       run.handlers.onStarted({ runtime: { id: 'runtime-1', gpu: 'T4', startedAt: new Date().toISOString() }, resumed: false })
       run.handlers.onTerminalData('Epoch 4/9 ━━━━ 3/12 0:00:01 • 0:00:02 4.1it/s\n')
     }
-    manager.addToQueue(buildJobSpec())
+    manager.addToQueue(buildJobSpec(), undefined, consent)
     return manager.startQueue()
   }
 
@@ -740,7 +1146,7 @@ describe('app quit and restart with a Colab job in flight', () => {
   })
 
   it('keeps the run resumable on quit when the runtime is left running', async () => {
-    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true, releaseOnQuit: false })
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, trainingLocation: 'colab', enabled: true, releaseOnQuit: false })
     const kept = createQueueManager()
     void startColabTraining(kept)
     await vi.waitFor(() => expect(kept.getQueue()[0].status).toBe('running'))
@@ -753,13 +1159,13 @@ describe('app quit and restart with a Colab job in flight', () => {
   })
 
   it('ends a run that was still being prepared on quit, even when a training run would be kept', async () => {
-    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true, releaseOnQuit: false })
+    setColabSettings({ ...DEFAULT_COLAB_SETTINGS, trainingLocation: 'colab', enabled: true, releaseOnQuit: false })
     const manager = createQueueManager()
     service.onRun = (run) => service.emitStatus({
       phase: 'preparing', jobId: run.request.jobId, message: 'Installing Neural Amp Modeler on the Colab GPU.',
       runtime: { id: 'runtime-1', gpu: 'T4', startedAt: new Date().toISOString() }
     })
-    manager.addToQueue(buildJobSpec())
+    manager.addToQueue(buildJobSpec(), undefined, consent)
     void manager.startQueue()
     await vi.waitFor(() => expect(manager.getQueue()[0].status).toBe('preparing'))
 
@@ -773,7 +1179,7 @@ describe('app quit and restart with a Colab job in flight', () => {
   it('keeps a job that was only waiting for a GPU queued across a quit', async () => {
     const manager = createQueueManager()
     service.onRun = (run) => service.emitStatus({ phase: 'waiting-for-capacity', jobId: run.request.jobId, message: 'Waiting for a Colab GPU', nextRetryAt: '2026-12-10T10:15:00.000Z' })
-    manager.addToQueue(buildJobSpec())
+    manager.addToQueue(buildJobSpec(), undefined, consent)
     void manager.startQueue()
     await vi.waitFor(() => expect(manager.getQueue()[0].colab?.waitingForGpu).toBe(true))
 
@@ -782,7 +1188,8 @@ describe('app quit and restart with a Colab job in flight', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
 
     const [runtime] = createQueueManager().getQueue()
-    expect(runtime).toMatchObject({ status: 'queued', errorCategory: null, colab: { waitingForGpu: false, nextRetryAt: null } })
+    expect(runtime).toMatchObject({ status: 'queued', errorCategory: null, trainingTarget: 'colab' })
+    expect(runtime.colab?.waitingForGpu).toBeFalsy()
   })
 
   it('never restores a Colab run as stopping or finalizing', () => {
@@ -795,7 +1202,8 @@ describe('app quit and restart with a Colab job in flight', () => {
     const [stopping, finalizing, waiting] = createQueueManager().getQueue()
     expect(stopping).toMatchObject({ status: 'canceled', errorCategory: 'stopped_by_user' })
     expect(finalizing).toMatchObject({ status: 'failed', errorCategory: 'process_state_lost' })
-    expect(waiting).toMatchObject({ status: 'queued', errorCategory: null, colab: { waitingForGpu: false, phase: null } })
+    expect(waiting).toMatchObject({ status: 'queued', errorCategory: null, trainingTarget: 'colab' })
+    expect(waiting.colab?.waitingForGpu).toBeFalsy()
     expect(service.cancelCalls).toEqual(['was-stopping'])
   })
 })
@@ -810,7 +1218,7 @@ describe('reconnecting by itself after a restart', () => {
       run.handlers.onStarted({ runtime: { id: 'runtime-1', gpu: 'T4', startedAt: new Date().toISOString() }, resumed: false })
       run.handlers.onTerminalData('Epoch 4/9 ━━━━ 3/12 0:00:01 • 0:00:02 4.1it/s\n')
     }
-    crashed.addToQueue(buildJobSpec())
+    crashed.addToQueue(buildJobSpec(), undefined, consent)
     void crashed.startQueue()
     await vi.waitFor(() => expect(savedQueue()[0].status).toBe('running'))
     if (withLocalJobBehind) {

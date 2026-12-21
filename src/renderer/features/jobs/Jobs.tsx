@@ -29,7 +29,7 @@ import {
   type BatchOutputFile
 } from '../../state/store'
 import { AUDIO_FILE_ACCEPT, isSupportedAudioFile } from '../../../shared/audio'
-import { getEffectiveJobEpochs, getEffectiveJobLatency } from '../../../shared/training'
+import { canRouteTraining, getEffectiveJobEpochs, getEffectiveJobLatency } from '../../../shared/training'
 import { buildModelFilename } from '../../../shared/model-filename'
 import ConfirmDialog from '../../components/ConfirmDialog'
 import { DraftNumberInput } from '../../components/DraftInput'
@@ -76,7 +76,7 @@ import RuntimeCard, { renderDisplayBadge } from './RuntimeCard'
 import StopTrainingDialog, { findStoppableRuntime } from './StopTrainingDialog'
 import ColabJobStatus from '../colab/ColabJobStatus'
 import ColabSessionPanel from '../colab/ColabSessionPanel'
-import TrainingTargetField from '../colab/TrainingTargetField'
+import { getUnitRateHint } from '../colab/colab-presentation'
 import { FREE_TIER_NOTICE_MESSAGE, FREE_TIER_NOTICE_TITLE, acknowledgeFreeTierNotice, needsFreeTierNotice } from '../colab/free-tier-notice'
 import { useColabStore } from '../../state/colab-store'
 import { handleCardToggleKeyDown, shouldIgnoreCardToggle } from '../../utils/card-toggle'
@@ -217,11 +217,6 @@ function DraftCard({ job, presets, onEdit, onQueue, onDuplicate, onBatchFromTemp
           <div className="job-meta-preset">
             <span className="meta-label">Preset:</span> <span className="queue-status-badge queued">{presetTag}</span> {presetName}
           </div>
-          {job.trainingTarget === 'colab' && (
-            <div className="job-meta-preset">
-              <span className="meta-label">Train on:</span> Google Colab
-            </div>
-          )}
           {job.batchSourceName && (
             <div className="job-batch-badge" title={`Created from ${job.batchSourceName}`}>
               Batch: {job.batchSourceName}
@@ -307,7 +302,7 @@ function SortableQueueItem({ runtime, queue, presets, index, reorderDisabled, on
   const isBlocked = runtime.errorCategory === 'a2_diagnostics_pending'
   const headline = isBlocked ? getStatusSentence(runtime) : getColabQueueState(runtime) ? getStatusSentence(runtime) : runtime.status === 'validating'
     ? 'Validating job before queue'
-    : index === 0
+    : index === 0 && getRuntimeLane(runtime) !== 'both'
       ? `Next to train - 1 of ${queue.length}`
       : `Waiting in queue - ${index + 1} of ${queue.length}`
   const {
@@ -377,6 +372,9 @@ export default function Jobs() {
   const drafts = useAppStore((state) => state.drafts)
   const setDrafts = useAppStore((state) => state.setDrafts)
   const queue = useAppStore((state) => state.queue)
+  const location = useColabStore(state => state.settings.trainingLocation)
+  const signedInAt = useColabStore(state => state.settings.enabled && state.authState.status === 'signed-in'
+    ? state.authState.account.signedInAt : null)
   const setQueue = useAppStore((state) => state.setQueue)
   const loadJobs = useAppStore((state) => state.loadJobs)
   const queueControl = useAppStore((state) => state.queueControl)
@@ -400,7 +398,7 @@ export default function Jobs() {
   const batchEditorState = useAppStore((state) => state.batchEditorSession)
   const setBatchEditorState = useAppStore((state) => state.setBatchEditorSession)
   const [confirmResume, setConfirmResume] = useState(false)
-  const [pendingFreeTierQueue, setPendingFreeTierQueue] = useState<(() => void) | null>(null)
+  const [queueNotice, setQueueNotice] = useState<{ title: string; message: string; proceed: () => void } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const batchFileInputRef = useRef<HTMLInputElement>(null)
   const batchTemplateRef = useRef<BatchTemplateSource | null>(null)
@@ -474,7 +472,9 @@ export default function Jobs() {
     const outputFiles = buildBatchOutputFiles(audioFiles)
     const firstOutput = outputFiles[0]
     const firstOutputStem = filenameWithoutExt(firstOutput.outputFileName || firstOutput.outputAudioPath).trim() || 'Batch Training'
-    const template = source?.template ?? createNewJobDraft({ presets, settings })
+    const template = source?.template ?? createNewJobDraft({
+      presets, settings
+    })
     const outputRootSelection = getPreferredOutputRootSelection(settings, firstOutput.outputAudioPath)
     const outputRootMode = source
       ? getOutputRootModeForJob(template, settings)
@@ -550,7 +550,9 @@ export default function Jobs() {
   }, [loadTerminalLog, openLogs])
 
   const handleCreateJob = () => {
-    setJobEditorSession(buildJobEditorSession('New Job', createNewJobDraft({ presets, settings }), settings))
+    setJobEditorSession(buildJobEditorSession('New Job', createNewJobDraft({
+      presets, settings
+    }), settings))
   }
 
   const handleDropFiles = async (files: FileList) => {
@@ -734,17 +736,38 @@ export default function Jobs() {
     setPendingDeleteJob(job)
   }
 
-  /** Holds a free account's first Colab job until the free-tier notice is acknowledged. */
-  const holdForFreeTierNotice = (jobs: JobSpec[], proceed: () => void): boolean => {
-    if (!needsFreeTierNotice(jobs, useColabStore.getState().authState)) {
-      return false
+  const holdForConfirmation = (jobs: JobSpec[], proceed: (signedInAt?: string) => void): boolean => {
+    const { authState, available, settings, gpuOptions, status, isSigningOut } = useColabStore.getState()
+    if (settings.trainingLocation === 'local') return false
+    const count = settings.trainingLocation === 'both' ? jobs.length : 0
+    const freeNotice = needsFreeTierNotice(settings.trainingLocation, authState)
+    const account = authState.status === 'signed-in' ? authState.account : null
+    if (isSigningOut || !available || !settings.enabled || !account?.signedInAt) {
+      setQueueError('Connect to Google Colab before queuing, or choose This computer in Training location.')
+      return true
     }
-    setPendingFreeTierQueue(() => proceed)
+    if (!count && !freeNotice) {
+      proceed(account.signedInAt)
+      return true
+    }
+    const rate = count && account ? getUnitRateHint(gpuOptions, settings.preferredGpu, account.tier, status.runtime?.gpu) : null
+    setQueueNotice({
+      title: count ? `Allow Colab for ${count === 1 ? 'this job' : `${count} jobs`}?` : FREE_TIER_NOTICE_TITLE,
+      message: [
+        count ? 'With Both, each job runs locally or on Colab. A Colab run uploads audio to Google and may use paid compute units.' : '',
+        rate,
+        freeNotice ? FREE_TIER_NOTICE_MESSAGE : ''
+      ].filter(Boolean).join(' '),
+      proceed: () => {
+        if (freeNotice) acknowledgeFreeTierNotice()
+        proceed(account.signedInAt)
+      }
+    })
     return true
   }
 
-  const handleEnqueue = async (jobId: string) => {
-    if (holdForFreeTierNotice(drafts.filter((draft) => draft.id === jobId), () => void handleEnqueue(jobId))) {
+  const handleEnqueue = async (jobId: string, confirmed?: { signedInAt?: string }): Promise<void> => {
+    if (!confirmed && holdForConfirmation(drafts.filter(draft => draft.id === jobId), signedInAt => void handleEnqueue(jobId, { signedInAt }))) {
       return
     }
     if (!markDraftQueueing(jobId)) {
@@ -759,7 +782,7 @@ export default function Jobs() {
     }
 
     try {
-      await window.namBot.jobs.enqueue(jobId)
+      await window.namBot.jobs.enqueue(jobId, confirmed?.signedInAt)
       await loadData()
       setQueueError(null)
     } catch (error) {
@@ -770,7 +793,7 @@ export default function Jobs() {
     }
   }
 
-  const handleQueueAll = async () => {
+  const handleQueueAll = async (confirmed?: { signedInAt?: string }): Promise<void> => {
     if (isFiltering || drafts.length === 0 || queueingDraftIdsRef.current.size > 0) {
       return
     }
@@ -784,7 +807,7 @@ export default function Jobs() {
       return
     }
 
-    if (holdForFreeTierNotice(validDrafts, () => void handleQueueAll())) {
+    if (!confirmed && holdForConfirmation(validDrafts, signedInAt => void handleQueueAll({ signedInAt }))) {
       return
     }
 
@@ -793,7 +816,7 @@ export default function Jobs() {
     setManyDraftsQueueing(validDraftIds)
 
     try {
-      await window.namBot.jobs.enqueueMany(validDraftIds)
+      await window.namBot.jobs.enqueueMany(validDraftIds, confirmed?.signedInAt)
       await loadData()
       if (skippedCount > 0) {
         setQueueError(`Queued ${validDrafts.length} jobs. ${skippedCount} jobs were skipped because they are missing required fields.`)
@@ -954,6 +977,8 @@ export default function Jobs() {
     runtime.frozenPreset?.name ?? presets.find(preset => preset.id === runtime.frozenJob.presetId)?.name ?? '', runtime.jobName)
   const queuedJobs = queue.filter((runtime) => runtime.status === 'queued' || runtime.status === 'validating')
   const visualDrafts = drafts.filter(job => matchesJob(job, presets.find(preset => preset.id === job.presetId)?.name ?? '')).reverse()
+  const needsPermission = location !== 'local' && queuedJobs.some(job => canRouteTraining(job) &&
+    (!signedInAt || job.uploadSignedInAt !== signedInAt))
   const visualQueuedJobs = queuedJobs.filter(matchesRuntime).reverse()
   const trainingJobs = [...queue.filter((runtime) => isActiveRuntime(runtime.status))]
     .sort((left, right) => Date.parse(right.startedAt || right.queuedAt || '0') - Date.parse(left.startedAt || left.queuedAt || '0'))
@@ -1070,6 +1095,11 @@ export default function Jobs() {
         {jobsLoadError && <p role="alert">Could not load jobs: {jobsLoadError} <button className="btn btn-sm btn-secondary" onClick={() => void loadJobs()}>Retry</button></p>}
         {presetWarnings.map((warning) => <p role="status" key={warning} style={{ color: 'var(--neon-gold)' }}>{warning}</p>)}
         <ColabSessionPanel shownJobIds={[...trainingJobs, ...queuedJobs].map((runtime) => runtime.jobId)} />
+        {needsPermission && <p role="status" className="property-hint">{signedInAt
+          ? 'Select the training location again to approve uploads for this Google sign-in.'
+          : 'Reconnect to approve Colab uploads, or choose This computer in Training location.'}</p>}
+        {queuedJobs.some(job => job.awaitingColabRelease) &&
+          <p role="status" className="property-hint">Waiting for Google to confirm GPU release before reassigning the job.</p>}
         {(queueControl.pauseReason || (queuedJobs.length > 0 && trainingJobs.length === 0 && !queuedJobs.some((runtime) => getColabQueueState(runtime) !== null))) && (
           <div className="queue-recovery-banner" role="status">
             <p>{queueControl.pauseReason === 'termination_unconfirmed'
@@ -1264,17 +1294,16 @@ export default function Jobs() {
         )}
       </div>
       <ConfirmDialog
-        isOpen={pendingFreeTierQueue !== null}
-        title={FREE_TIER_NOTICE_TITLE}
-        message={FREE_TIER_NOTICE_MESSAGE}
+        isOpen={queueNotice !== null}
+        title={queueNotice?.title ?? ''}
+        message={queueNotice?.message ?? ''}
         confirmLabel="I Understand, Queue"
         confirmClassName="btn btn-green"
         onConfirm={() => {
-          acknowledgeFreeTierNotice()
-          setPendingFreeTierQueue(null)
-          pendingFreeTierQueue?.()
+          setQueueNotice(null)
+          queueNotice?.proceed()
         }}
-        onCancel={() => setPendingFreeTierQueue(null)}
+        onCancel={() => setQueueNotice(null)}
       />
       <ConfirmDialog
         isOpen={confirmResume}
@@ -1751,10 +1780,6 @@ function JobEditor({
           </section>
           <section className="property-section" aria-labelledby="job-training-heading">
             <h2 id="job-training-heading" tabIndex={-1}>Training</h2>
-            <TrainingTargetField
-              value={editedJob.trainingTarget ?? 'local'}
-              onChange={(trainingTarget) => onSessionChange({ ...session, job: { ...editedJob, trainingTarget } })}
-            />
             <div className="property-row">
               <label className="form-label" htmlFor="preset-select">Preset</label>
               <div className="property-control">

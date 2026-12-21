@@ -32,8 +32,8 @@ body {
 .ui-text-heading { font: var(--text-heading)/var(--leading-heading) var(--font-arcade); }
 .ui-text-title { font: var(--text-title)/var(--leading-heading) var(--font-arcade); }
 
-.diagnostic-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--space-3); }
-.diagnostic-summary-card { min-width: 0; padding: var(--space-4); border: 1px solid var(--border-panel); background: var(--surface-panel); }
+.diagnostic-summary-grid { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.diagnostic-summary-card { flex: 1 1 210px; min-width: 0; padding: var(--space-4); border: 1px solid var(--border-panel); background: var(--surface-panel); }
 .diagnostic-summary-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-2); color: var(--text-steel); font: var(--text-secondary)/var(--leading-body) var(--font-system); text-transform: uppercase; letter-spacing: .06em; }
 .diagnostic-summary-status { display: inline-flex; align-items: center; gap: var(--space-2); font: var(--text-badge)/var(--leading-heading) var(--font-arcade); }
 .diagnostic-summary-label { display: block; margin-bottom: var(--space-2); color: var(--text-ash); font: var(--text-heading)/var(--leading-heading) var(--font-arcade); }
@@ -144,6 +144,12 @@ main {
   box-shadow: none !important;
   transform: none !important;
 }
+
+/* Preserve the saved choice when the account is disconnected. */
+.training-location .btn:disabled[aria-pressed='true'] {
+  opacity: 1;
+}
+.training-location .btn:disabled [aria-hidden] { color: var(--neon-cyan); }
 
 .btn:not(:disabled):hover {
   transform: none;
@@ -2053,7 +2059,30 @@ input[type="number"] {
 .colab-guidance-title { color: var(--text-ash); font-size: var(--text-body); }
 .colab-guidance-body { margin: 0; color: var(--text-steel); font-size: var(--text-body); line-height: var(--leading-body); overflow-wrap: anywhere; }
 .colab-actions, .colab-account { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.colab-account > span { min-width: 0; overflow-wrap: anywhere; }
+.colab-account .colab-rate { flex: 0 1 auto; max-width: calc(100% - var(--control-height-compact) - var(--space-2)); }
+.colab-intro {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-5);
+  padding: var(--space-4);
+  background: var(--bg-void);
+  border-left: 2px solid var(--neon-cyan);
+}
+.colab-intro p { flex: 1 1 38ch; max-width: 72ch; margin: 0; }
+.colab-info {
+  color: var(--neon-cyan);
+  font: var(--text-label) var(--font-system);
+  background: none;
+  border: 0;
+  min-width: var(--control-height-compact);
+  min-height: var(--control-height-compact);
+  cursor: pointer;
+}
+.colab-info:hover, .colab-info[aria-expanded="true"] { background: var(--surface-selected); }
 .colab-minutes { max-width: 120px; }
 .colab-link { color: var(--neon-cyan); font-size: var(--text-secondary); }
+.colab-setup { display: inline-block; }
 .colab-link:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .jobs-drop-target > .colab-session-panel { margin-bottom: var(--space-3); }

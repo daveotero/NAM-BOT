@@ -16,8 +16,9 @@ Development builds can also [train on a Google GPU](#train-on-google-colab-inste
 
 1. Install the desktop app (below).
 2. Open **Settings > Google Colab**, choose **Sign in with Google**, approve in your browser, and return to NAM-BOT.
-3. In **Jobs**, create a job, choose **Google Colab** under **Train on**, then save and queue it. A free account sees a one-time notice about free GPU limits first.
-4. Keep NAM-BOT open and the computer awake and online until the model is downloaded.
+3. In Settings or the status bar, choose **Google Colab** under **Training location**. If local jobs are waiting, review the upload and compute unit warning before you confirm.
+4. In **Jobs**, create, save and queue a job. A free account sees a one-time notice about free GPU limits first.
+5. Keep NAM-BOT open and the computer awake and online until the model is downloaded.
 
 The in-app **Setup Guide** has the same steps under **Train on Google Colab**. Read [Train on Google Colab](colab-training.md) first for what a free account can expect and what is uploaded to Google.
 

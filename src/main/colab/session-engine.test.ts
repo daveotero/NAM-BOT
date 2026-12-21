@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { DEFAULT_COLAB_SETTINGS } from '../types/colab'
 import { parseState } from './session-state'
 import { CAPACITY_REFUSAL, FakeClock, FakeColab, QUOTA_REFUSAL } from './testing/fake-colab'
 import { createCapturingLogger, createHarness, createRecorder, expectedTrainerLog, Harness, MemoryStateStore, MemoryTokenStore, removeTestFolders, signedInTokens } from './testing/harness'
@@ -16,6 +17,128 @@ function createTimes(harness: Harness): number[] {
 }
 
 describe('running a job', () => {
+  it.each(['SUBSCRIPTION_TIER_FREE', 'unknown', 'SUBSCRIPTION_TIER_PRO'])('uses eligible L4 on %s and reuses the healthy GPU', async tier => {
+    const harness = createHarness()
+    harness.world.paidAccount()
+    harness.world.tier = tier
+    expect((await harness.clock.runUntil(harness.start('one').promise)).gpu).toBe('L4')
+    harness.engine.updateSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true, preferredGpu: 'T4' })
+    expect((await harness.clock.runUntil(harness.start('two').promise)).gpu).toBe('L4')
+    expect(harness.world.createRequests).toHaveLength(1)
+  })
+
+  it('returns Both to a compatible local backend when no eligible standard GPU exists', async () => {
+    const harness = createHarness()
+    harness.world.specs = []
+    const job = { ...harness.request('one').job, trainingTarget: 'both' } as const
+    const first = harness.start('one', { job, localReady: new AbortController().signal })
+    expect((await harness.clock.runUntil(first.promise)).outcome).toBe('fallback-to-local')
+    expect(harness.world.createRequests).toHaveLength(0)
+    expect(harness.world.uploads).toHaveLength(0)
+  })
+
+  it('keeps a live wait and cooldown through Both → Colab instead of yielding to a stale local signal', async () => {
+    const harness = createHarness()
+    const local = new AbortController()
+    let both = true
+    harness.world.refuse(QUOTA_REFUSAL, 1)
+    const first = harness.start('one', { mayUseLocalLane: () => both, localReady: local.signal })
+    await harness.clock.advance(MINUTE)
+    both = false
+    local.abort()
+    expect(harness.engine.getStatus().phase).toBe('waiting-for-capacity')
+    expect((await harness.clock.runUntil(first.promise)).outcome).toBe('completed')
+    expect(createTimes(harness)).toEqual([0, 15 * MINUTE])
+  })
+
+  it('checks the approved account before creating a GPU or uploading audio', async () => {
+    const harness = createHarness()
+    const first = harness.start('one', { uploadSignedInAt: 'different-account' })
+    expect((await harness.clock.runUntil(first.promise)).message).toContain('sign-in changed')
+    expect(harness.world.createRequests).toHaveLength(0)
+    expect(harness.world.uploads).toHaveLength(0)
+  })
+
+  it('keeps training when sign-out is attempted during a run', async () => {
+    const harness = createHarness()
+    harness.world.epochMs = 3 * MINUTE
+    const first = harness.start('one')
+    await harness.clock.advance(2 * MINUTE)
+    await expect(harness.engine.signOut()).rejects.toThrow('Finish or stop')
+    expect((await harness.clock.runUntil(first.promise)).outcome).toBe('completed')
+  })
+
+  it('yields an unassigned Both job without erasing the account cooldown', async () => {
+    const harness = createHarness()
+    const local = new AbortController()
+    harness.world.refuse(QUOTA_REFUSAL, 1)
+    const first = harness.start('one', { job: { ...harness.request('one').job, trainingTarget: 'both' }, localReady: local.signal })
+    await harness.clock.advance(MINUTE)
+    expect(harness.engine.getStatus().phase).toBe('waiting-for-capacity')
+    local.abort()
+    expect((await harness.clock.runUntil(first.promise)).outcome).toBe('fallback-to-local')
+    expect(harness.world.uploads).toHaveLength(0)
+    expect((await harness.clock.runUntil(harness.start('two').promise)).outcome).toBe('completed')
+    expect(createTimes(harness)).toEqual([0, 15 * MINUTE])
+  })
+
+  it('cleans up a racing allocation before returning a job to the local lane', async () => {
+    const harness = createHarness()
+    const local = new AbortController()
+    const create = harness.world.api.createRuntimeAndWait
+    harness.world.api.createRuntimeAndWait = async (spec, options) => {
+      const runtime = await create(spec, options)
+      local.abort()
+      return runtime
+    }
+    const first = harness.start('one', { job: { ...harness.request('one').job, trainingTarget: 'both' }, localReady: local.signal })
+    expect((await harness.clock.runUntil(first.promise)).outcome).toBe('fallback-to-local')
+    expect(harness.world.createRequests[0].created).toBe(true)
+    expect(harness.world.aliveRuntimes()).toHaveLength(0)
+    expect(harness.world.uploads).toHaveLength(0)
+    expect(first.recorder.started).toHaveLength(0)
+  })
+
+  it('does not hand off a racing allocation when deletion cannot be confirmed', async () => {
+    const harness = createHarness()
+    const local = new AbortController()
+    harness.world.createDelayMs = 30_000
+    harness.world.api.deleteRuntime = async () => { throw new Error('Deletion unavailable') }
+    const first = harness.start('one', { job: { ...harness.request('one').job, trainingTarget: 'both' }, localReady: local.signal })
+    await harness.clock.advance(5_000)
+    local.abort()
+    const result = await harness.clock.runUntil(first.promise)
+    expect(result.outcome).toBe('failed')
+    expect(result.message).toContain('confirm release')
+    expect(harness.world.uploads).toHaveLength(0)
+    expect(first.recorder.started).toHaveLength(0)
+  })
+
+  it('does not move a started Both job to local after GPU reclaim and a wait limit', async () => {
+    const harness = createHarness({ settings: { fallbackToLocal: true, maxQueueWaitMinutes: 1 } })
+    const local = new AbortController()
+    harness.world.epochMs = 3 * MINUTE
+    const first = harness.start('one', { job: { ...harness.request('one').job, trainingTarget: 'both' }, localReady: local.signal })
+    await harness.clock.advance(2 * MINUTE)
+    harness.world.refuse(QUOTA_REFUSAL)
+    harness.world.reclaim()
+    local.abort()
+    const result = await harness.clock.runUntil(first.promise)
+    expect(first.recorder.started).toHaveLength(1)
+    expect(result.outcome).toBe('failed')
+    expect(result.restartCount).toBe(1)
+  })
+
+  it('ignores local availability after GPU allocation', async () => {
+    const harness = createHarness()
+    const local = new AbortController()
+    harness.engine.onStatus(status => { if (status.phase === 'starting-runtime') local.abort() })
+    const first = harness.start('one', { job: { ...harness.request('one').job, trainingTarget: 'both' }, localReady: local.signal })
+    expect((await harness.clock.runUntil(first.promise)).outcome).toBe('completed')
+    expect(local.signal.aborted).toBe(true)
+    expect(first.recorder.started).toHaveLength(1)
+  })
+
   it('trains, streams the output once, mirrors side files and downloads the results', async () => {
     const harness = createHarness()
     const { promise, recorder, request } = harness.start('job-1')
@@ -146,8 +269,8 @@ describe('waiting in line for a GPU', () => {
     expect(createTimes(harness)).toEqual([0, 15 * MINUTE])
   })
 
-  it('falls back to T4 at once when the preferred GPU has no capacity', async () => {
-    const harness = createHarness({ settings: { preferredGpu: 'L4' } })
+  it.each(['auto', 'L4'])('falls back to T4 at once when L4 has no capacity (%s)', async (preferredGpu) => {
+    const harness = createHarness({ settings: { preferredGpu } })
     harness.world.paidAccount()
     harness.world.refuse(CAPACITY_REFUSAL, Number.POSITIVE_INFINITY, 'L4')
     const { promise, recorder } = harness.start('job-1')
@@ -186,7 +309,7 @@ describe('waiting in line for a GPU', () => {
     harness.world.refuse(QUOTA_REFUSAL)
     const { promise } = harness.start('job-1')
     await harness.clock.advance(5 * MINUTE)
-    harness.engine.updateSettings({ enabled: true, preferredGpu: 'auto', keepWarmMinutes: 10, releaseOnQuit: true, maxQueueWaitMinutes: 6, fallbackToLocal: true })
+    harness.engine.updateSettings({ enabled: true, trainingLocation: 'local', preferredGpu: 'auto', keepWarmMinutes: 10, releaseOnQuit: true, maxQueueWaitMinutes: 6, fallbackToLocal: true })
     const result = await harness.clock.runUntil(promise)
     expect(result.outcome).toBe('fallback-to-local')
     expect(harness.world.createRequests).toHaveLength(1)
@@ -410,7 +533,7 @@ describe('keeping the runtime warm', () => {
     harness.world.paidAccount()
     await harness.clock.runUntil(harness.start('job-1').promise)
     await harness.clock.advance(5 * MINUTE)
-    harness.engine.updateSettings({ enabled: true, preferredGpu: 'auto', keepWarmMinutes: 6, maxQueueWaitMinutes: 0, fallbackToLocal: false, releaseOnQuit: true })
+    harness.engine.updateSettings({ enabled: true, trainingLocation: 'local', preferredGpu: 'auto', keepWarmMinutes: 6, maxQueueWaitMinutes: 0, fallbackToLocal: false, releaseOnQuit: true })
     await harness.clock.advance(2 * MINUTE)
     expect(harness.world.aliveRuntimes()).toHaveLength(0)
   })
@@ -858,20 +981,179 @@ describe('app restart', () => {
 })
 
 describe('canceling', () => {
-  it('while Colab is creating the runtime: deletes the half-created runtime', async () => {
+  it.each(['colab', 'both'] as const)('cancels a %s attempt behind slow cleanup before it can upload', async trainingTarget => {
+    const harness = createHarness()
+    const { clock, engine, world } = harness
+    const create = world.api.createRuntimeAndWait
+    world.api.createRuntimeAndWait = async (spec, options) => {
+      const runtime = await create(spec, options)
+      void engine.cancelJob('first')
+      return runtime
+    }
+    let finish = (): void => undefined
+    const blocked = new Promise<void>(resolve => { finish = resolve })
+    const remove = world.api.deleteRuntime
+    world.api.deleteRuntime = async name => {
+      await blocked
+      await remove(name)
+    }
+    const first = harness.start('first')
+    await clock.advance(31_000)
+    expect(world.aliveRuntimes()).toHaveLength(1)
+    const cancel = new AbortController()
+    const next = harness.start('second', {
+      job: { ...harness.request('second').job, trainingTarget }, cancelSignal: cancel.signal
+    })
+    await clock.flush()
+    if (trainingTarget === 'both') cancel.abort()
+    else await engine.cancelJob('second')
+    expect((await clock.runUntil(next.promise, 1_000)).outcome).toBe('canceled')
+    finish()
+    expect((await clock.runUntil(first.promise)).outcome).toBe('canceled')
+    await clock.advance(MINUTE)
+    expect(world.createRequests).toHaveLength(1)
+    expect(world.uploads).toEqual([])
+    expect(next.recorder.started).toEqual([])
+    expect(world.aliveRuntimes()).toEqual([])
+  })
+
+  it('keeps ownership when canceling during allocation and releases the late GPU', async () => {
     const harness = createHarness()
     harness.world.createDelayMs = 30_000
     const { promise } = harness.start('job-1')
     await harness.clock.advance(5_000)
     expect(harness.engine.getStatus().phase).toBe('requesting-runtime')
     const canceling = harness.engine.cancelJob('job-1')
-    const result = await harness.clock.runUntil(promise)
+    const result = await harness.clock.runUntil(promise, 5_000)
     await canceling
     expect(result.outcome).toBe('canceled')
+    const name = harness.world.createRequests[0].name
+    expect(parseState(harness.stateStore.serialized).pendingCreate?.name).toBe(name)
+    expect(harness.world.deleted).toEqual([])
+    expect(harness.engine.getStatus().message).toContain('unconfirmed')
+    expect((await harness.clock.runUntil(harness.start('next').promise)).outcome).toBe('failed')
+    expect(harness.world.createRequests).toHaveLength(1)
+    await harness.clock.advance(26_000)
+    expect(harness.world.aliveRuntimes()).toHaveLength(1)
+    await harness.clock.advance(MINUTE)
     expect(harness.world.aliveRuntimes()).toHaveLength(0)
-    expect(harness.world.deleted).toEqual([harness.world.createRequests[0].name])
+    expect(harness.world.deleted).toEqual([name])
+    expect(harness.world.uploads).toEqual([])
     expect(harness.engine.getStatus().phase).toBe('idle')
     expect(parseState(harness.stateStore.serialized).knownRuntimes).toEqual([])
+  })
+
+  it.each([true, false])('recovers a still-invisible allocation after exit (release on quit: %s)', async releaseOnQuit => {
+    const first = createHarness({ settings: { releaseOnQuit } })
+    const { clock, world } = first
+    world.createDelayMs = 2 * MINUTE
+    world.addForeignRuntime('runtimes/nam-bot-another-computer')
+    const job = first.start('pending')
+    await clock.advance(5_000)
+    const name = world.createRequests[0].name
+    const snapshot = parseState(first.stateStore.serialized)
+    expect(snapshot.pendingCreate).toMatchObject({ name, observed: false })
+    expect(snapshot.pendingCreate?.operation).toMatch(/^operations\//)
+    await clock.runUntil(first.engine.dispose(), 5_000)
+    expect((await job.promise).outcome).toBe('canceled')
+    const stateStore = new MemoryStateStore(first.stateStore.serialized)
+    const second = createHarness({ clock, world, stateStore })
+    await second.engine.whenReady()
+    await clock.advance(MINUTE)
+    expect(parseState(stateStore.serialized).knownRuntimes).toEqual([name])
+    expect(world.deleted).toEqual([])
+    await clock.advance(2 * MINUTE)
+    expect(world.deleted).toEqual([name])
+    expect(world.aliveRuntimes().map(runtime => runtime.name)).toEqual(['runtimes/nam-bot-another-computer'])
+    expect(parseState(stateStore.serialized).pendingCreate).toBeNull()
+    expect(world.uploads).toEqual([])
+  })
+
+  it('does not mistake an early 404 or an acknowledged delete for confirmed release after a crash', async () => {
+    const first = createHarness()
+    const { clock, world } = first
+    world.createDelayMs = 30_000
+    const run = first.start('pending')
+    await clock.advance(1_000)
+    const state = parseState(first.stateStore.serialized)
+    if (!state.pendingCreate) throw new Error('Expected a persisted request')
+    state.pendingCreate.operation = null // Interrupted before the response with the operation ID.
+    await clock.runUntil(first.engine.dispose())
+    await run.promise
+    const stateStore = new MemoryStateStore(JSON.stringify(state))
+    const second = createHarness({ clock, world, stateStore })
+    await second.engine.whenReady()
+    expect(parseState(stateStore.serialized).pendingCreate).toEqual(state.pendingCreate)
+    const remove = world.api.deleteRuntime
+    world.api.deleteRuntime = async () => undefined
+    await clock.advance(MINUTE)
+    expect(parseState(stateStore.serialized).pendingCreate?.observed).toBe(true)
+    expect(world.aliveRuntimes()).toHaveLength(1)
+    world.api.deleteRuntime = remove
+    await clock.advance(2 * MINUTE)
+    expect(world.deleted).toEqual([state.pendingCreate.name])
+    expect(parseState(stateStore.serialized).pendingCreate).toBeNull()
+  })
+
+  it('does not request a GPU if it cannot persist ownership first', async () => {
+    const harness = createHarness()
+    harness.stateStore.save = () => { throw new Error('Disk full') }
+    const result = await harness.clock.runUntil(harness.start('unsafe').promise)
+    expect(result.outcome).toBe('failed')
+    expect(result.message).toContain('No GPU was requested')
+    expect(harness.world.createRequests).toHaveLength(0)
+  })
+
+  it('retains a canceled create through sign-out and waits for its original account to clean up', async () => {
+    const clock = new FakeClock()
+    const tokenStore = new MemoryTokenStore({
+      ...signedInTokens(clock),
+      account: { email: 'owner@example.test', tier: 'pro', signedInAt: new Date(clock.now()).toISOString() }
+    })
+    const { engine, world, stateStore, start, fakeAuth } = createHarness({ clock, tokenStore })
+    world.createDelayMs = 30_000
+    const run = start('owner')
+    await clock.advance(5_000)
+    const name = world.createRequests[0].name
+    await clock.runUntil(engine.signOut(), 5_000)
+    expect((await run.promise).outcome).toBe('canceled')
+    await clock.advance(MINUTE)
+    const signIn = async (email: string): Promise<void> => {
+      const result = engine.signIn()
+      await clock.flush()
+      fakeAuth.completeSignIn(email)
+      await result
+      await engine.whenReady()
+    }
+    await signIn('other@example.test')
+    expect(world.deleted).toEqual([])
+    expect(parseState(stateStore.serialized).pendingCreate?.name).toBe(name)
+    await engine.signOut()
+    await signIn('owner@example.test')
+    expect(world.deleted).toEqual([name])
+    expect(parseState(stateStore.serialized).knownRuntimes).toEqual([])
+  })
+
+  it('retires a definitively refused operation without deleting any runtime', async () => {
+    const harness = createHarness()
+    const { clock, world, engine, stateStore } = harness
+    world.api.createRuntimeAndWait = async (_spec, options) => {
+      const pending = { name: 'operations/request', done: false, response: null, error: null }
+      options?.onOperation?.(pending)
+      world.operations.set(pending.name, pending)
+      return new Promise((_resolve, reject) => options?.signal?.addEventListener('abort', () => reject(new Error('Stopped'))))
+    }
+    const run = harness.start('refused')
+    await clock.flush()
+    await engine.cancelJob('refused')
+    expect((await run.promise).outcome).toBe('canceled')
+    world.operations.set('operations/request', {
+      name: 'operations/request', done: true, response: null, error: { code: 9, message: 'No capacity', details: [] }
+    })
+    await clock.advance(MINUTE)
+    expect(world.deleted).toEqual([])
+    expect(parseState(stateStore.serialized).pendingCreate).toBeNull()
+    expect(clock.pendingTimers()).toBe(0)
   })
 
   it('while waiting in line: stops waiting and creates nothing', async () => {
@@ -1049,7 +1331,7 @@ describe('sign-in and tokens', () => {
     const harness = createHarness({ signedIn: false })
     harness.world.paidAccount()
     expect(harness.engine.getAuthState()).toEqual({ status: 'signed-out' })
-    expect(await harness.engine.listGpuOptions()).toEqual([{ id: 'auto', label: 'Automatic', computeUnitsPerHour: null, eligible: true }])
+    expect(await harness.engine.listGpuOptions()).toEqual([{ id: 'auto', label: 'Automatic (recommended)', computeUnitsPerHour: null, eligible: true }])
 
     const states: string[] = []
     harness.engine.onAuthState((state) => states.push(state.status))
@@ -1063,7 +1345,7 @@ describe('sign-in and tokens', () => {
     expect(harness.tokenStore.tokens?.account?.tier).toBe('pro')
 
     const options = await harness.engine.listGpuOptions()
-    expect(options[0]).toEqual({ id: 'auto', label: 'Automatic (T4)', computeUnitsPerHour: 1.32, eligible: true })
+    expect(options[0]).toEqual({ id: 'auto', label: 'Automatic (recommended)', computeUnitsPerHour: 2.73, eligible: true })
     expect(options.map((option) => option.id)).toEqual(['auto', 'T4', 'T4-highmem', 'L4', 'A100'])
   })
 
@@ -1116,7 +1398,7 @@ describe('no GPU left assigned unnoticed', () => {
     world.offline = false
     await clock.advance(2 * MINUTE + 1_000)
     expect(second.engine.getStatus().phase).toBe('keeping-warm')
-    expect(second.engine.getStatus().runtime?.gpu).toBe('T4')
+    expect(second.engine.getStatus().runtime?.gpu).toBe('L4')
 
     await clock.advance(11 * MINUTE)
     expect(world.aliveRuntimes()).toHaveLength(0)
@@ -1186,7 +1468,7 @@ describe('no GPU left assigned unnoticed', () => {
     await harness.clock.runUntil(harness.start('job-1').promise)
     await harness.clock.advance(2 * MINUTE)
     expect(harness.world.aliveRuntimes()).toHaveLength(1)
-    harness.engine.updateSettings({ enabled: false, preferredGpu: 'auto', keepWarmMinutes: 60, maxQueueWaitMinutes: 0, fallbackToLocal: false, releaseOnQuit: true })
+    harness.engine.updateSettings({ enabled: false, trainingLocation: 'local', preferredGpu: 'auto', keepWarmMinutes: 60, maxQueueWaitMinutes: 0, fallbackToLocal: false, releaseOnQuit: true })
     await harness.clock.advance(10_000)
     expect(harness.world.aliveRuntimes()).toHaveLength(0)
   })

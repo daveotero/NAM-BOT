@@ -40,8 +40,8 @@ The NAM Version tile checks the Python package used for training. It reports **N
 
 Colab is reported separately:
 
-- A **Google Colab** tile in Overview shows the sign-in and plan: **Not Set Up** (Colab is optional), **Turned Off**, **Sign In Again**, or your plan followed by **Ready**.
-- A **Google Colab** group in the Check matrix lists sign-in, plan, whether Colab training is on, and any current session.
+- The **Google Colab** tile in Overview and on Dashboard shows **Not connected** with a setup shortcut, or the connection or session state with the plan and assigned GPU when known. Colab is optional.
+- The **Google Colab** group in the Check matrix lists sign-in, plan, the queue's **Training location** when connected, and any current session. A session can still be finishing after you switch to **This computer**.
 - When this computer has no usable GPU, a panel suggests Colab with **Set Up Google Colab**.
 
 These show what NAM-BOT knows about your account; they do not request a GPU or confirm that Google will provide one. For a job that is waiting or failed, read its status and guidance card, then the [troubleshooting tables](colab-training.md#troubleshooting).

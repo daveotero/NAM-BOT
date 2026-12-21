@@ -4,7 +4,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { AppCommand, AppDialogRequest, AppMenuAnchor, ShellWindowState } from '../shared/appShell'
 import type { LogChunk } from '../shared/logs'
 import type { UpdateStatus } from '../shared/update'
-import type { QueueControlState } from '../shared/training'
+import type { QueueControlState, TrainingLocationChange } from '../shared/training'
 import type { TrainingStatistics } from '../shared/training-statistics'
 import type { AppSettings } from '../main/types'
 import type { ColabAuthState, ColabGpuOption, ColabSessionStatus, ColabSettings } from '../main/types/colab'
@@ -52,8 +52,8 @@ export interface NamBotApi {
     deleteDraft: (jobId: string) => Promise<void>
     listDrafts: () => Promise<unknown[]>
     reorderDrafts: (jobIds: string[]) => Promise<void>
-    enqueue: (jobId: string) => Promise<void>
-    enqueueMany: (jobIds: string[]) => Promise<void>
+    enqueue: (jobId: string, uploadSignedInAt?: string) => Promise<void>
+    enqueueMany: (jobIds: string[], uploadSignedInAt?: string) => Promise<void>
     reorder: (jobIds: string[]) => Promise<void>
     unqueue: (jobId: string) => Promise<unknown>
     unqueueAll: () => Promise<unknown[]>
@@ -61,7 +61,8 @@ export interface NamBotApi {
     forceStop: (jobId: string) => Promise<void>
     saveReport: (jobId: string, format: TrainingReportFormat) => Promise<TrainingReportResult | null>
     exportModel: (jobId: string, finishAfterExport?: boolean) => Promise<string | null>
-    retry: (jobId: string) => Promise<unknown>
+    retry: (jobId: string, signedInAt?: string) => Promise<unknown>
+    changeTrainingLocation: (change: TrainingLocationChange) => Promise<ColabSettings>
     clearFinished: () => Promise<void>
     clearItem: (jobId: string) => Promise<void>
     tagBatchSource: (jobId: string, batchId: string, batchSourceName: string) => Promise<unknown>
@@ -166,8 +167,8 @@ const api: NamBotApi = {
     deleteDraft: (jobId) => invoke('jobs:deleteDraft', jobId),
     listDrafts: () => invoke('jobs:listDrafts'),
     reorderDrafts: (jobIds) => invoke('jobs:reorderDrafts', jobIds),
-    enqueue: (jobId) => invoke('jobs:enqueue', jobId),
-    enqueueMany: (jobIds) => invoke('jobs:enqueueMany', jobIds),
+    enqueue: (jobId, uploadSignedInAt) => invoke('jobs:enqueue', jobId, uploadSignedInAt),
+    enqueueMany: (jobIds, uploadSignedInAt) => invoke('jobs:enqueueMany', jobIds, uploadSignedInAt),
     reorder: (jobIds) => invoke('jobs:reorder', jobIds),
     unqueue: (jobId) => invoke('jobs:unqueue', jobId),
     unqueueAll: () => invoke('jobs:unqueueAll'),
@@ -175,7 +176,8 @@ const api: NamBotApi = {
     forceStop: (jobId) => invoke('jobs:forceStop', jobId),
     saveReport: (jobId, format) => invoke('jobs:saveReport', jobId, format),
     exportModel: (jobId, finishAfterExport = false) => invoke('jobs:exportModel', jobId, finishAfterExport),
-    retry: (jobId) => invoke('jobs:retry', jobId),
+    retry: (jobId, signedInAt) => invoke('jobs:retry', jobId, signedInAt),
+    changeTrainingLocation: change => invoke('jobs:changeTrainingLocation', change),
     clearFinished: () => invoke('jobs:clearFinished'),
     clearItem: (jobId) => invoke('jobs:clearItem', jobId),
     tagBatchSource: (jobId, batchId, batchSourceName) => invoke('jobs:tagBatchSource', jobId, batchId, batchSourceName),

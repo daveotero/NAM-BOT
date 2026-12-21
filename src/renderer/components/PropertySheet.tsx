@@ -9,11 +9,12 @@ interface PropertySheetProps {
   sections: readonly PropertySheetSection[]
   navigationLabel: string
   className?: string
+  destination?: { section: string; key: string }
   children: ReactNode
 }
 
 /** Shared scrolling and section navigation for the desktop property editors. */
-export default function PropertySheet({ sections, navigationLabel, className = '', children }: PropertySheetProps): JSX.Element {
+export default function PropertySheet({ sections, navigationLabel, className = '', destination, children }: PropertySheetProps): JSX.Element {
   const [activeSection, setActiveSection] = useState(sections[0]?.id)
   const editorRef = useRef<HTMLDivElement>(null)
   const navigationRef = useRef<HTMLElement>(null)
@@ -103,6 +104,10 @@ export default function PropertySheet({ sections, navigationLabel, className = '
     editor.scrollTo({ top, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
     heading.focus({ preventScroll: true })
   }
+
+  useEffect(() => {
+    if (destination && sections.some(section => section.id === destination.section)) jumpToSection(destination.section)
+  }, [destination?.section, destination?.key, sections])
 
   return (
     <div ref={editorRef} className={`layout-main feature-workspace editor-workspace property-workspace ${className}`}>

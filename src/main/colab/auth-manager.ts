@@ -31,6 +31,7 @@ export interface AuthSeams {
     openUrl: (url: string) => Promise<void>
     signal: AbortSignal
     onAuthUrl: (url: string) => void
+    onGranted: (tokens: StoredTokens) => void
   }) => Promise<StoredTokens>
   refresh: (client: ColabOAuthClientConfig, tokens: StoredTokens) => Promise<StoredTokens>
   revoke: (token: string) => Promise<void>
@@ -153,26 +154,21 @@ export class ColabAuthManager {
     const abort = new AbortController()
     this.signInAbort = abort
     try {
-      const granted = await this.seams.authorize({
+      await this.seams.authorize({
         client,
         scopes: COLAB_SIGN_IN_SCOPES,
         openUrl: this.options.openExternal,
         signal: abort.signal,
-        onAuthUrl: (authUrl) => this.setState({ status: 'signing-in', authUrl })
-      })
-      abort.signal.throwIfAborted()
-      this.generation += 1
-      const account: ColabAccount = { email: granted.email ?? null, tier: 'unknown', signedInAt: new Date(this.options.clock.now()).toISOString() }
-      this.persist({
-        refreshToken: granted.refreshToken,
-        accessToken: granted.accessToken,
-        accessTokenExpiresAt: granted.accessTokenExpiresAt,
-        scope: granted.scope,
-        obtainedAt: granted.obtainedAt,
-        account
+        onAuthUrl: (authUrl) => this.setState({ status: 'signing-in', authUrl }),
+        onGranted: (granted): void => {
+          abort.signal.throwIfAborted()
+          this.generation += 1
+          const account: ColabAccount = { email: granted.email ?? null, tier: 'unknown', signedInAt: new Date(this.options.clock.now()).toISOString() }
+          this.persist({ ...granted, account })
+          this.setState({ status: 'signed-in', account })
+        }
       })
       this.options.logger.info('Signed in to Google for Colab training')
-      this.setState({ status: 'signed-in', account })
       await this.refreshTier()
       return this.state
     } catch (error) {
@@ -180,12 +176,12 @@ export class ColabAuthManager {
         this.setState(previous)
         return this.state
       }
-      this.options.logger.warn('Google sign-in failed:', describeError(error))
+      this.options.logger.warn('Google sign-in did not complete.')
       this.setState({
         status: 'error',
         message: isNetworkError(error)
           ? 'Could not reach Google to sign in. Check the internet connection and try again.'
-          : `Google sign-in did not complete: ${describeError(error)}`,
+          : 'Google sign-in did not complete. Try signing in again.',
         needsReauth: this.tokens === null
       })
       return this.state

@@ -26,7 +26,7 @@ export default function ColabAlternativePanel({ acceleratorDiagnostics, onOpenSe
       {availability.usable ? (
         <>
           <p className="ui-text-heading colab-tone-ready">Google Colab is ready</p>
-          <p className="ui-text-body">Choose <strong>Google Colab</strong> under <strong>Train on</strong> when you create a job.</p>
+          <p className="ui-text-body">Choose <strong>Google Colab</strong> under <strong>Training location</strong> in the status bar.</p>
         </>
       ) : (
         <>

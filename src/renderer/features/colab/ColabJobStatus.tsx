@@ -4,23 +4,25 @@ import type { JobRuntimeState } from '../../../shared/training'
 import { useColabStore } from '../../state/colab-store'
 import ColabGuidanceCard from './ColabGuidanceCard'
 import { formatNextRetry, getColabPhaseLabel, getColabPhaseTone } from './colab-presentation'
-import { getJobColabView, type JobColabView } from './job-colab-view'
+import { getJobColabView, runtimeLocation, type JobColabView } from './job-colab-view'
+import { isActiveRuntime } from '../jobs/job-helpers'
 import { useNow } from './useNow'
 
 interface ColabJobStatusViewProps {
   view: JobColabView
   nowMs: number
+  location?: string
 }
 
-export function ColabJobStatusView({ view, nowMs }: ColabJobStatusViewProps): JSX.Element {
+export function ColabJobStatusView({ view, nowMs, location }: ColabJobStatusViewProps): JSX.Element {
   const { live } = view
   const retry = live ? formatNextRetry(live.nextRetryAt, nowMs) : null
   return (
     <div className="colab-job-status">
       <div className="colab-status-line">
-        <span className="meta-label">Google Colab</span>
+        <span className="meta-label">{location ?? (view.fallback ? 'This computer' : 'Google Colab')}</span>
         {live && <span className={`colab-phase colab-tone-${getColabPhaseTone(live.phase)}`}>{getColabPhaseLabel(live.phase)}</span>}
-        {view.gpu && <span>{view.gpu} GPU</span>}
+        {!location && view.gpu && <span>{view.gpu} GPU</span>}
         {retry && <span className="colab-countdown">{retry}</span>}
         {live && live.phase === 'waiting-for-capacity' && live.attempt > 0 && <span>Attempt {live.attempt}</span>}
         {live && live.phase === 'reconnecting' && live.attempt > 0 && <span>Reconnect attempt {live.attempt}</span>}
@@ -33,10 +35,14 @@ export function ColabJobStatusView({ view, nowMs }: ColabJobStatusViewProps): JS
   )
 }
 
-/** The Colab part of a job card. Renders nothing for local jobs. */
+/** Show the actual training location on active cards, plus Colab progress and guidance. */
 export default function ColabJobStatus({ runtime }: { runtime: JobRuntimeState }): JSX.Element | null {
   const session = useColabStore((state) => state.status)
   const view = getJobColabView(runtime, session)
   const nowMs = useNow(Boolean(view?.live?.nextRetryAt))
-  return view ? <ColabJobStatusView view={view} nowMs={nowMs} /> : null
+  const location = runtime.status === 'queued' && runtime.trainingTarget === 'both'
+    ? 'Both · Next available location'
+    : isActiveRuntime(runtime.status) ? runtimeLocation(runtime, session) : undefined
+  if (view) return <ColabJobStatusView view={view} nowMs={nowMs} location={location} />
+  return location ? <div className="queue-card-stat-row"><span className="queue-card-stat">{location}</span></div> : null
 }

@@ -1,0 +1,30 @@
+@import '../../renderer/styles/tokens.css';
+
+@font-face {
+  font-family: 'VT323';
+  src: url('@fontsource/vt323/files/vt323-latin-400-normal.woff2') format('woff2');
+}
+body {
+  margin: 0;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  background: var(--bg-void);
+  color: var(--text-ash);
+  font: var(--text-lead)/var(--leading-body) var(--font-system);
+}
+main {
+  margin: var(--space-4);
+  max-width: 26rem;
+  padding: clamp(var(--space-5), 5vw, 3rem);
+  background: var(--surface-panel);
+  border: 1px solid var(--border-panel);
+  border-top: 2px solid var(--neon-cyan);
+}
+.nam-bot-wordmark {
+  font: var(--text-title)/1 var(--font-arcade);
+  letter-spacing: 1px;
+  text-shadow: 1px 1px var(--neon-magenta), -1px -1px var(--neon-cyan);
+}
+h1 { color: var(--neon-cyan); font: var(--text-metric)/var(--leading-heading) var(--font-arcade); margin: var(--space-6) 0 var(--space-2); }
+p { margin: 0; }

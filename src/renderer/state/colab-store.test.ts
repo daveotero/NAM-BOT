@@ -42,6 +42,8 @@ describe('colab store', () => {
     const disconnect = store.getState().connect()
     await flush()
     expect(store.getState().authState).toEqual(signedIn)
+    expect(store.getState().settings.enabled).toBe(false)
+    expect(api.saveSettings).not.toHaveBeenCalled()
     expect(store.getState().gpuOptions).toHaveLength(1)
     disconnect()
     expect(offStatus).toHaveBeenCalledOnce()
@@ -63,7 +65,21 @@ describe('colab store', () => {
     const store = createColabStore(() => api)
     await store.getState().signIn()
     expect(store.getState().settings.enabled).toBe(true)
+    expect(store.getState().settings.trainingLocation).toBe('local')
     expect(api.saveSettings).toHaveBeenCalledWith({ ...DEFAULT_COLAB_SETTINGS, enabled: true })
+  })
+
+  it('preserves the queue location across unrelated settings saves, disconnection and sign-in', async () => {
+    const api = createApi()
+    const store = createColabStore(() => api)
+    store.setState({ settings: { ...DEFAULT_COLAB_SETTINGS, trainingLocation: 'colab' } })
+    await store.getState().saveSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true })
+    await store.getState().signOut()
+    expect(store.getState().authState.status).toBe('signed-out')
+    expect(store.getState().settings.trainingLocation).toBe('colab')
+    await store.getState().signIn()
+    expect(store.getState().settings.trainingLocation).toBe('colab')
+    expect(api.saveSettings).toHaveBeenCalledOnce()
   })
 
   it('puts the stored settings back when a save fails', async () => {

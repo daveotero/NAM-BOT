@@ -39,6 +39,14 @@ export interface ColabOperation {
   response: Record<string, unknown> | null
 }
 
+export interface CreateRuntimeOptions {
+  runtimeId?: string
+  timeoutMs?: number
+  onStatus?: (message: string) => void
+  onOperation?: (operation: ColabOperation) => void
+  signal?: AbortSignal
+}
+
 export class ColabApiError extends Error {
   constructor(message: string, readonly status: number, readonly reason: string | null) {
     super(message)
@@ -220,7 +228,7 @@ export class ColabApiClient {
   // request (same requestId) on transient failures so a retry cannot create a second VM.
   async createRuntimeAndWait(
     spec: ColabRuntimeSpecKey,
-    options?: { runtimeId?: string; timeoutMs?: number; onStatus?: (message: string) => void; signal?: AbortSignal }
+    options?: CreateRuntimeOptions
   ): Promise<ColabRuntime> {
     const runtimeId = options?.runtimeId ?? createRuntimeId()
     const requestId = randomUUID()
@@ -230,6 +238,7 @@ export class ColabApiClient {
 
     signal?.throwIfAborted()
     let operation = await this.createRuntime(spec, runtimeId, requestId)
+    options?.onOperation?.(operation)
     options?.onStatus?.(`Create requested (${operation.done ? 'done' : 'pending'}) for ${name}`)
     while (!operation.done && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 3000))
@@ -237,6 +246,7 @@ export class ColabApiClient {
       operation = operation.name
         ? await this.getOperation(operation.name)
         : await this.createRuntime(spec, runtimeId, requestId)
+      options?.onOperation?.(operation)
     }
     if (operation.error) {
       const reason = extractErrorReason(operation.error.details)

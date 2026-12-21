@@ -10,6 +10,7 @@ vi.mock('electron', () => ({ app: { getPath: (): string => harness.userData } })
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 
 const custom: ColabSettings = {
+  trainingLocation: 'colab',
   enabled: true,
   preferredGpu: 'T4',
   keepWarmMinutes: 25,
@@ -34,6 +35,8 @@ describe('Colab settings persistence', () => {
   it('saves and loads settings', () => {
     expect(saveColabSettings(custom)).toEqual(custom)
     expect(loadColabSettings()).toEqual(custom)
+    saveColabSettings({ ...custom, trainingLocation: 'both' })
+    expect(loadColabSettings().trainingLocation).toBe('both')
   })
 
   it('range-checks what it saves', () => {
@@ -47,6 +50,8 @@ describe('Colab settings persistence', () => {
     writeFileSync(join(harness.userData, 'colab-settings.json'), JSON.stringify({ enabled: true, keepWarmMinutes: 'long', releaseOnQuit: null }), 'utf-8')
 
     expect(loadColabSettings()).toEqual({ ...DEFAULT_COLAB_SETTINGS, enabled: true })
+    expect(saveColabSettings({ enabled: false, trainingLocation: 'last-used' })).toEqual(DEFAULT_COLAB_SETTINGS)
+    expect(saveColabSettings({ enabled: true, defaultTrainingTarget: 'colab' }).trainingLocation).toBe('local')
   })
 
   it('recovers from the backup when the file is damaged', () => {

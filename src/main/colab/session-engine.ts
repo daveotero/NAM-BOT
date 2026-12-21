@@ -34,6 +34,7 @@ import {
   normalizeColabSettings
 } from '../types/colab'
 import type { JobSpec } from '../types/jobs'
+import { accountFingerprint } from './account-identity'
 import { ColabAuthError, ColabAuthManager } from './auth-manager'
 import { ColabApiError, ColabRuntime, ColabRuntimeSpec, ColabRuntimeSpecKey, createRuntimeId } from './colab-api'
 import { CanceledError, Clock, ColabApi, HoldEventKind, isCanceled, RuntimeTransport, sleep, TransportFactory } from './engine-types'
@@ -70,6 +71,7 @@ import {
   completedEpochsOfCheckpoint,
   emptyState,
   parseState,
+  PendingCreate,
   PersistedRefusal,
   PersistedState,
   REMOTE_ROOT,
@@ -183,6 +185,8 @@ class AccountBlockedError extends Error {
   }
 }
 
+class NoEligibleGpuError extends Error {}
+
 class JobFailure extends Error {
   constructor(message: string, readonly guidance: ColabGuidance | null = null) {
     super(message)
@@ -209,11 +213,6 @@ function absolute(path: string): string {
 
 function iso(ms: number): string {
   return new Date(ms).toISOString()
-}
-
-/** Tells two Google accounts apart without keeping the address in the plain state file. */
-function accountFingerprint(email: string | null): string | null {
-  return email ? createHash('sha256').update(email.trim().toLowerCase()).digest('hex') : null
 }
 
 function atomicWrite(path: string, data: string | Buffer): void {
@@ -277,6 +276,7 @@ export class ColabSessionEngine implements ColabTrainingService {
   private persisted: PersistedState
   private session: Session | null = null
   private active: JobRun | null = null
+  private readonly waiting = new Set<JobRun>()
   private view: StatusView = { phase: 'idle', jobId: null, message: 'No Colab GPU is in use.', guidance: null, nextRetryAt: null, attempt: 0, warmUntil: null }
   private link = { wsDown: false, httpDown: false, offline: false }
   private status: ColabSessionStatus
@@ -294,6 +294,7 @@ export class ColabSessionEngine implements ColabTrainingService {
   private adopting: Promise<Session | null> | null = null
   /** Name of the runtime a creation request is out for; never treated as a leftover. */
   private creating: string | null = null
+  private pendingCleanup: Promise<void> | null = null
   private cachedSpecs: ColabRuntimeSpec[] | null = null
   private disposed = false
 
@@ -362,19 +363,23 @@ export class ColabSessionEngine implements ColabTrainingService {
   }
 
   async signOut(): Promise<void> {
+    if (this.persisted.job || this.active?.gpu || this.active?.request.resumePending ||
+      (this.active && this.session)) {
+      throw new Error('Finish or stop the active Colab job before signing out.')
+    }
     await this.releaseRuntime()
     const account = accountFingerprint(this.auth.getAccountEmail()) ?? this.persisted.cooldownAccount
     await this.auth.signOut()
     this.clearLeftoverTimer()
-    // A runtime whose release could not be confirmed stays on record, so the next sign-in
-    // deletes it. Under another account Colab does not list the name and it is just dropped.
+    // An outstanding creation stays on record even if another account signs in first.
     const unreleased = this.persisted.knownRuntimes
     // So does the wait Google imposed: signing out and in again must not ask for a GPU early.
     const now = this.clock.now()
     const refusal = this.persisted.refusal && this.persisted.refusal.retryAt > now ? this.persisted.refusal : null
     const createTimes = this.persisted.createTimes.filter((time) => now - time < this.timings.createWindowMs)
     const coolingDown = refusal !== null || createTimes.length > 0
-    this.persisted = { ...emptyState(), knownRuntimes: unreleased, refusal, createTimes, cooldownAccount: coolingDown ? account : null }
+    this.persisted = { ...emptyState(), knownRuntimes: unreleased, pendingCreate: this.persisted.pendingCreate,
+      refusal, createTimes, cooldownAccount: coolingDown ? account : null }
     this.cachedSpecs = null
     if (unreleased.length > 0 || coolingDown) {
       this.save()
@@ -413,7 +418,7 @@ export class ColabSessionEngine implements ColabTrainingService {
     return this.auth.onState(listener)
   }
 
-  /** The first option is always 'auto'; it names the GPU it resolves to. */
+  /** The first option is always 'auto', priced for the recommended GPU if known. */
   async listGpuOptions(): Promise<ColabGpuOption[]> {
     if (!this.auth.isSignedIn()) {
       return buildGpuOptions([], 'unknown')
@@ -459,14 +464,6 @@ export class ColabSessionEngine implements ColabTrainingService {
   }
 
   async runJob(request: ColabJobRequest, handlers: ColabJobHandlers): Promise<ColabJobResult> {
-    // A job that is being canceled may still be letting go of the kernel; the next job waits
-    // for that instead of failing. Two live jobs at once are a caller's mistake.
-    while (this.active) {
-      if (!this.active.signal.aborted) {
-        throw new Error('A Colab training job is already running')
-      }
-      await this.active.done
-    }
     const abort = new AbortController()
     let settle: () => void = () => undefined
     const done = new Promise<void>((resolve) => {
@@ -510,24 +507,49 @@ export class ColabSessionEngine implements ColabTrainingService {
       restartGuidance: null,
       lastPersistAt: 0
     }
-    this.active = job
-    this.clearIdleTimers()
-    this.link = { wsDown: false, httpDown: false, offline: false }
-    this.view = { ...this.view, attempt: 0 }
+    const cancel = (): void => {
+      job.cancelRequested = true
+      abort.abort()
+    }
+    request.cancelSignal?.addEventListener('abort', cancel, { once: true })
+    if (request.cancelSignal?.aborted) cancel()
     let result: ColabJobResult | null = null
     try {
-      if (this.disposed) {
-        abort.abort()
+      // The queue may move on before a force-stopped predecessor has finished
+      // cleanup. Keep the next attempt cancelable even before it owns the lane.
+      while (this.active && !job.signal.aborted && !this.disposed) {
+        if (!this.active.signal.aborted) throw new Error('A Colab training job is already running')
+        this.waiting.add(job)
+        let wake = (): void => undefined
+        const stopped = new Promise<void>(resolve => { wake = resolve })
+        job.signal.addEventListener('abort', wake, { once: true })
+        try {
+          await Promise.race([this.active.done, stopped])
+        } finally {
+          job.signal.removeEventListener('abort', wake)
+          this.waiting.delete(job)
+        }
       }
+      if (job.signal.aborted || this.disposed) {
+        return this.result(job, 'canceled', null, 'Training on Colab was canceled before it started.', null)
+      }
+      this.active = job
+      this.clearIdleTimers()
+      this.link = { wsDown: false, httpDown: false, offline: false }
+      this.view = { ...this.view, attempt: 0 }
       result = await this.executeJob(job)
       return result
     } finally {
-      this.afterJob(job, result)
+      request.cancelSignal?.removeEventListener('abort', cancel)
+      if (this.active === job) this.afterJob(job, result)
       job.settle()
     }
   }
 
   async cancelJob(jobId: string): Promise<void> {
+    for (const waiting of this.waiting) {
+      if (waiting.request.jobId === jobId) waiting.abort.abort()
+    }
     const job = this.active
     if (job) {
       if (job.request.jobId === jobId) {
@@ -550,6 +572,7 @@ export class ColabSessionEngine implements ColabTrainingService {
   }
 
   async releaseRuntime(): Promise<void> {
+    for (const waiting of this.waiting) waiting.abort.abort()
     const job = this.active
     if (job) {
       job.cancelRequested = true
@@ -565,6 +588,7 @@ export class ColabSessionEngine implements ColabTrainingService {
       return
     }
     this.disposed = true
+    for (const waiting of this.waiting) waiting.abort.abort()
     this.auth.cancelSignIn()
     this.clearIdleTimers()
     this.clearLeftoverTimer()
@@ -623,6 +647,7 @@ export class ColabSessionEngine implements ColabTrainingService {
     return {
       phase,
       jobId: this.view.jobId,
+      ...(!this.active && this.persisted.pendingCreate ? { cleanupPending: true } : {}),
       runtime: this.runtimeInfo(),
       message,
       guidance,
@@ -706,15 +731,18 @@ export class ColabSessionEngine implements ColabTrainingService {
     }
   }
 
-  private save(): void {
+  private save(): boolean {
     try {
       this.deps.stateStore.save(JSON.stringify(this.persisted))
+      return true
     } catch (error) {
       this.log.warn('Could not save the Colab session state:', describeError(error))
+      return false
     }
   }
 
   private saveRuntime(session: Session): void {
+    if (this.persisted.pendingCreate?.name === session.name) this.persisted.pendingCreate = null
     this.persisted.runtime = {
       name: session.name,
       gpu: session.gpu,
@@ -743,6 +771,7 @@ export class ColabSessionEngine implements ColabTrainingService {
   }
 
   private forgetRuntimeName(name: string): void {
+    if (this.persisted.pendingCreate?.name === name) this.persisted.pendingCreate = null
     this.persisted.knownRuntimes = this.persisted.knownRuntimes.filter((entry) => entry !== name)
     if (this.persisted.runtime?.name === name) {
       this.persisted.runtime = null
@@ -783,8 +812,15 @@ export class ColabSessionEngine implements ColabTrainingService {
         await this.adoptSavedRuntime()
       }
     } finally {
+      if (!this.active && this.persisted.pendingCreate) this.showPendingRelease()
+      else this.publish()
       this.scheduleLeftoverCheck()
     }
+  }
+
+  private showPendingRelease(): void {
+    this.setView({ phase: 'error', jobId: null, guidance: null, nextRetryAt: null, warmUntil: null, attempt: 0,
+      message: 'Colab GPU release is unconfirmed. NAM-BOT will keep checking. Check Manage sessions in Colab.' })
   }
 
   private clearLeftoverTimer(): void {
@@ -829,8 +865,13 @@ export class ColabSessionEngine implements ColabTrainingService {
     // A running job adopts or replaces the saved runtime itself; a release in flight owns its own.
     // Looking again right after either is not a failed attempt, so it does not slow the next look.
     if (!this.active && !this.releasing) {
+      const pending = this.persisted.pendingCreate
       try {
         await this.cleanupOrphans()
+        if (pending && !this.persisted.pendingCreate) {
+          this.clearSettledProblem()
+          this.publish()
+        }
         if (!this.active && !this.session) {
           await this.adoptSavedRuntime()
         }
@@ -842,9 +883,57 @@ export class ColabSessionEngine implements ColabTrainingService {
     this.scheduleLeftoverCheck()
   }
 
+  /** One bounded check per pass. An empty list or 404 during allocation proves nothing. */
+  private cleanupPendingCreate(): Promise<void> {
+    const pending = this.persisted.pendingCreate
+    if (!pending || this.creating === pending.name || this.session?.name === pending.name) return Promise.resolve()
+    if (!this.pendingCleanup) {
+      this.pendingCleanup = this.checkPendingCreate(pending).catch((error: unknown) => {
+        this.log.warn('Could not confirm cleanup of a pending Colab GPU:', describeError(error))
+      }).finally(() => { this.pendingCleanup = null })
+    }
+    return this.pendingCleanup
+  }
+
+  private async checkPendingCreate(pending: PendingCreate): Promise<void> {
+    const { name, account, operation } = pending
+    const owned = (): boolean => this.persisted.pendingCreate === pending && this.auth.isSignedIn()
+      && (!account || account === accountFingerprint(this.auth.getAccountEmail()))
+    if (!owned()) return
+    if (!pending.observed && operation) {
+      try {
+        const result = await this.callApi(() => this.api.getOperation(operation))
+        if (!owned() || result.name !== operation || !result.done) return
+        if (result.error) {
+          this.forgetRuntimeName(name)
+          return
+        }
+        if (result.response?.name && result.response.name !== name) return
+      } catch (error) {
+        // The operation record may have expired. Look only for our exact runtime ID.
+        if (!(error instanceof ColabApiError && error.status === 404)) throw error
+      }
+    }
+    if (!owned()) return
+    try {
+      const runtime = await this.callApi(() => this.api.getRuntime(name))
+      if (!owned() || runtime.name !== name) return
+      pending.observed = true
+      this.save()
+      await this.callApi(() => this.api.deleteRuntime(name))
+      // A delete acknowledgement can precede actual release.
+      if (owned()) await this.callApi(() => this.api.getRuntime(name))
+    } catch (error) {
+      if (!(error instanceof ColabApiError && error.status === 404)) throw error
+      if (owned() && pending.observed) this.forgetRuntimeName(name)
+    }
+  }
+
   /** Deletes runtimes this installation created earlier and no longer uses (crash leftovers). */
   private async cleanupOrphans(): Promise<number> {
+    await this.cleanupPendingCreate()
     const keep = new Set<string>()
+    if (this.persisted.pendingCreate) keep.add(this.persisted.pendingCreate.name)
     if (this.session) keep.add(this.session.name)
     if (this.persisted.runtime) keep.add(this.persisted.runtime.name)
     if (this.creating) keep.add(this.creating)
@@ -1062,6 +1151,10 @@ export class ColabSessionEngine implements ColabTrainingService {
 
   /** Deletes a runtime this installation created. Returns false when Colab could not be told. */
   private async deleteOwnRuntime(name: string): Promise<boolean> {
+    if (this.persisted.pendingCreate?.name === name) {
+      await this.cleanupPendingCreate()
+      return !this.persisted.pendingCreate
+    }
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         await this.callApi(() => this.api.deleteRuntime(name))
@@ -1091,6 +1184,14 @@ export class ColabSessionEngine implements ColabTrainingService {
     const session = this.session
     this.clearIdleTimers()
     if (!session) {
+      if (!this.active && this.persisted.pendingCreate) {
+        await this.cleanupPendingCreate()
+        if (this.persisted.pendingCreate) {
+          this.showPendingRelease()
+          this.scheduleLeftoverCheck()
+          return
+        }
+      }
       if (!this.active) {
         this.setView({ phase: 'idle', jobId: null, warmUntil: null, nextRetryAt: null, attempt: 0 })
       }
@@ -1136,6 +1237,10 @@ export class ColabSessionEngine implements ColabTrainingService {
     const guidance = result && result.outcome !== 'completed' ? result.guidance : null
     // A runtime this job could not delete (a failed create or release) is retried by itself.
     this.scheduleLeftoverCheck()
+    if (this.persisted.pendingCreate) {
+      this.showPendingRelease()
+      return
+    }
     if (this.session) {
       this.view = { ...this.view, guidance }
       this.armKeepWarm(this.clock.now(), guidance)
@@ -1360,14 +1465,26 @@ export class ColabSessionEngine implements ColabTrainingService {
   // Getting a runtime: waiting in line
   // -------------------------------------------------------------------------------------
 
-  private refusalGuidance(kind: RefusalKind, gpu: string, retryAt: number): ColabGuidance {
+  private canFallback(job: JobRun): boolean {
+    if (job.request.resumePending || job.gpu || job.cellStarted || job.restartCount) return false
+    if (job.request.mayUseLocalLane) {
+      return job.request.mayUseLocalLane() || (this.settings.trainingLocation === 'colab' && this.settings.fallbackToLocal)
+    }
+    return job.request.localReady ? true : this.settings.fallbackToLocal
+  }
+
+  private canYieldToLocal(job: JobRun): boolean {
+    return Boolean(job.request.localReady && (job.request.mayUseLocalLane?.() ?? true) && this.canFallback(job))
+  }
+
+  private refusalGuidance(kind: RefusalKind, gpu: string, retryAt: number, fallback: boolean): ColabGuidance {
     const minutes = Math.max(0, retryAt - this.clock.now()) / 60_000
     if (kind === 'runtimes-in-use') {
-      return runtimesInUseGuidance(minutes, this.settings.fallbackToLocal)
+      return runtimesInUseGuidance(minutes, fallback)
     }
     return kind === 'capacity'
-      ? capacityUnavailableGuidance(gpu, minutes, this.settings.fallbackToLocal)
-      : quotaExhaustedGuidance(this.auth.getTier(), minutes, this.settings.fallbackToLocal)
+      ? capacityUnavailableGuidance(gpu, minutes, fallback)
+      : quotaExhaustedGuidance(this.auth.getTier(), minutes, fallback)
   }
 
   private queueDeadline(startedAt: number): number | null {
@@ -1376,6 +1493,7 @@ export class ColabSessionEngine implements ColabTrainingService {
 
   /** Sleeps until the time, waking early (and returning) when the settings change. */
   private async sleepUntil(job: JobRun, time: number): Promise<void> {
+    job.signal.throwIfAborted()
     const local = new AbortController()
     const wake = (): void => local.abort()
     const onJobAbort = (): void => local.abort()
@@ -1410,8 +1528,10 @@ export class ColabSessionEngine implements ColabTrainingService {
       this.setView({
         phase: 'waiting-for-capacity',
         jobId: job.request.jobId,
-        message: givingUpFirst
-          ? (this.settings.fallbackToLocal
+        message: this.canYieldToLocal(job)
+          ? 'Waiting for a GPU. This job can train here if this computer becomes free first.'
+          : givingUpFirst
+          ? (this.canFallback(job)
               ? 'Colab has no GPU for this account yet; the job trains on this computer when the wait limit is reached.'
               : 'Colab has no GPU for this account yet; waiting until the wait limit.')
           : (refusal.kind === 'capacity'
@@ -1419,7 +1539,7 @@ export class ColabSessionEngine implements ColabTrainingService {
               : refusal.kind === 'runtimes-in-use'
                 ? 'Another Colab session is using this account\'s allowance; NAM-BOT asks again automatically.'
                 : 'Colab is making this account wait for a GPU; NAM-BOT asks again automatically.'),
-        guidance: this.refusalGuidance(refusal.kind, gpu, refusal.retryAt),
+        guidance: this.refusalGuidance(refusal.kind, gpu, refusal.retryAt, this.canFallback(job)),
         nextRetryAt: iso(target),
         attempt: refusal.attempt,
         warmUntil: null
@@ -1440,7 +1560,7 @@ export class ColabSessionEngine implements ColabTrainingService {
         phase: 'waiting-for-capacity',
         jobId: job.request.jobId,
         message: 'NAM-BOT started several Colab GPUs in a short time and is pausing before asking for another one.',
-        guidance: quotaExhaustedGuidance(this.auth.getTier(), (allowedAt - now) / 60_000, this.settings.fallbackToLocal),
+        guidance: quotaExhaustedGuidance(this.auth.getTier(), (allowedAt - now) / 60_000, this.canFallback(job)),
         nextRetryAt: iso(allowedAt),
         warmUntil: null
       })
@@ -1473,13 +1593,34 @@ export class ColabSessionEngine implements ColabTrainingService {
     }
   }
 
+  private yieldIfLocalReady(job: JobRun): void {
+    if (job.request.localReady?.aborted && this.canYieldToLocal(job)) job.abort.abort(job.request.localReady)
+  }
+
   private async tryCreate(job: JobRun, spec: ColabRuntimeSpecKey, attempt: number): Promise<CreateAttempt> {
+    this.yieldIfLocalReady(job)
+    job.signal.throwIfAborted()
+    if (this.persisted.pendingCreate) {
+      await this.cleanupPendingCreate()
+      job.signal.throwIfAborted()
+      if (this.persisted.pendingCreate) {
+        throw new JobFailure('The previous Colab GPU request is still unresolved. Check Manage sessions in Colab before retrying.')
+      }
+    }
     const runtimeId = createRuntimeId()
     const name = `runtimes/${runtimeId}`
-    // Remembered before the request, so a crash mid-create still leaves a name to clean up.
+    // Ownership must survive even a crash between Google's acceptance and the first response.
+    const pending: PendingCreate = {
+      name, account: accountFingerprint(this.auth.getAccountEmail()), operation: null, observed: false
+    }
     this.creating = name
     this.persisted.knownRuntimes.push(name)
-    this.save()
+    this.persisted.pendingCreate = pending
+    if (!this.save()) {
+      this.creating = null
+      this.forgetRuntimeName(name)
+      throw new JobFailure('Could not save the Colab GPU request on this computer. No GPU was requested.')
+    }
     this.setView({
       phase: 'requesting-runtime',
       jobId: job.request.jobId,
@@ -1489,20 +1630,47 @@ export class ColabSessionEngine implements ColabTrainingService {
       attempt,
       warmUntil: null
     })
+    let submitted = false
+    let accepted = false
+    let refused = false
     try {
-      const runtime = await this.callApi(() => this.api.createRuntimeAndWait(spec, { runtimeId, signal: job.signal }))
+      const runtime = await this.callApi(() => {
+        this.checkUploadAccount(job)
+        // A 401 while polling must not replay an already accepted creation.
+        if (accepted) throw new ColabAuthError('Sign in again to check the pending Colab GPU.', true)
+        submitted = true
+        return this.api.createRuntimeAndWait(spec, {
+          runtimeId, signal: job.signal,
+          onOperation: operation => {
+            accepted = true
+            refused = operation.done && !!operation.error
+            if (operation.name && operation.name !== pending.operation) {
+              pending.operation = operation.name
+              this.save()
+            }
+          }
+        })
+      })
+      if (runtime.name !== name) throw new JobFailure('Colab returned an unexpected runtime ID.')
+      pending.observed = true
+      this.save()
       job.signal.throwIfAborted()
       return { kind: 'created', runtime }
     } catch (error) {
       this.creating = null
+      const problem = classifyColabError(error)
+      const denied = refused || (!accepted && (error instanceof ColabAuthError || (error instanceof ColabApiError &&
+        ([400, 401, 403, 404, 429].includes(error.status) || ['blocked', 'quota', 'capacity', 'rate-limit', 'too-many'].includes(problem)))))
+      if (!submitted || denied) this.forgetRuntimeName(name)
+      else await this.cleanupPendingCreate()
       if (job.signal.aborted || isCanceled(error)) {
-        await this.deleteOwnRuntime(name)
         throw new CanceledError()
       }
-      const problem = classifyColabError(error)
       this.log.info(`Colab did not create a runtime (${problem}):`, describeError(error))
+      if (this.persisted.pendingCreate) {
+        throw new JobFailure('Could not confirm the Colab GPU request. NAM-BOT will keep checking before requesting another GPU.')
+      }
       if (problem === 'blocked') {
-        this.forgetRuntimeName(name)
         this.persisted.blockedAt = iso(this.clock.now())
         this.persisted.refusal = null
         this.save()
@@ -1510,20 +1678,16 @@ export class ColabSessionEngine implements ColabTrainingService {
       }
       if (problem === 'quota' || problem === 'capacity' || problem === 'rate-limit' || problem === 'too-many') {
         // Google: a refused creation created nothing.
-        this.forgetRuntimeName(name)
         return { kind: 'refused', problem }
       }
       if (problem === 'auth') {
-        this.forgetRuntimeName(name)
         throw error
       }
       if (problem === 'network') {
+        this.yieldIfLocalReady(job)
         await this.waitForOnline(job)
-        // The request may have reached Colab before the connection dropped.
-        await this.deleteOwnRuntime(name)
         return { kind: 'retry' }
       }
-      await this.deleteOwnRuntime(name)
       throw new JobFailure(`Colab could not start a GPU: ${describeError(error)}`)
     }
   }
@@ -1532,9 +1696,10 @@ export class ColabSessionEngine implements ColabTrainingService {
     const startedAt = this.clock.now()
     this.jobView(job, 'requesting-runtime', 'Checking which Colab GPUs this account can use.')
     await this.waitForOnline(job)
+    job.signal.throwIfAborted()
     const candidates = resolveGpuCandidates(this.cachedSpecs ?? [], this.settings.preferredGpu)
     if (candidates.length === 0) {
-      throw new JobFailure('This Google account cannot use a Colab GPU right now. Check the account at colab.research.google.com, then try again.')
+      throw new NoEligibleGpuError('No eligible Colab GPU for this selection. Check the GPU options in Settings.')
     }
     let refusal: PersistedRefusal | null = this.persisted.refusal && this.persisted.refusal.retryAt > startedAt ? this.persisted.refusal : null
     let consecutive = refusal?.attempt ?? 0
@@ -1585,6 +1750,8 @@ export class ColabSessionEngine implements ColabTrainingService {
         break
       }
       if (again) {
+        this.yieldIfLocalReady(job)
+        job.signal.throwIfAborted()
         refusal = null
         continue
       }
@@ -1595,6 +1762,8 @@ export class ColabSessionEngine implements ColabTrainingService {
       refusal = { at: now, kind, retryAt, attempt: consecutive }
       this.persisted.refusal = refusal
       this.save()
+      this.yieldIfLocalReady(job)
+      job.signal.throwIfAborted()
       const deadline = this.queueDeadline(startedAt)
       if (deadline !== null && now >= deadline) {
         throw new GaveUpWaitingError(kind, now - startedAt)
@@ -1689,8 +1858,30 @@ export class ColabSessionEngine implements ColabTrainingService {
       }
     }
     if (!session) {
-      const { runtime, spec } = await this.acquireRuntime(job)
-      session = await this.openSession(job, runtime, spec)
+      // Only the first acquisition can yield. Once a GPU is assigned, even a
+      // later reclaim or a reconnect must keep this job on Colab.
+      const ready = job.request.localReady
+      const yieldToLocal = (): void => {
+        // Let an outstanding create settle. Deleting an as-yet absent GPU can
+        // otherwise report success just before Google finishes allocating it.
+        if (!this.creating) this.yieldIfLocalReady(job)
+      }
+      if (ready?.aborted) yieldToLocal()
+      ready?.addEventListener('abort', yieldToLocal, { once: true })
+      let allocation: { runtime: ColabRuntime; spec: ColabRuntimeSpecKey }
+      try {
+        allocation = await this.acquireRuntime(job)
+      } finally {
+        ready?.removeEventListener('abort', yieldToLocal)
+      }
+      this.yieldIfLocalReady(job)
+      if (job.signal.aborted) {
+        // Allocation won the API race after the local lane became free.
+        this.creating = null
+        await this.deleteOwnRuntime(allocation.runtime.name)
+        throw new CanceledError()
+      }
+      session = await this.openSession(job, allocation.runtime, allocation.spec)
     }
     await this.ensureKernel(job, session)
     job.gpu = session.gpu
@@ -1702,6 +1893,7 @@ export class ColabSessionEngine implements ColabTrainingService {
   // -------------------------------------------------------------------------------------
 
   private async uploadCached(job: JobRun, session: Session, localPath: string): Promise<string> {
+    this.checkUploadAccount(job)
     if (!existsSync(localPath)) {
       throw new JobFailure(`The capture file was not found on this computer: ${localPath}`)
     }
@@ -1725,13 +1917,16 @@ export class ColabSessionEngine implements ColabTrainingService {
     }
     await this.remote(job, session, () => session.transport.makeDirectories(directory))
     let lastPercent = -10
-    await this.remote(job, session, () => session.transport.uploadFile(localPath, remotePath, (sent, total) => {
-      const percent = total > 0 ? Math.round((sent / total) * 100) : 100
-      if (percent - lastPercent >= 5 || percent === 100) {
-        lastPercent = percent
-        this.jobView(job, 'preparing', `Uploading ${basename(localPath)} to Colab: ${percent}%`)
-      }
-    }))
+    await this.remote(job, session, () => {
+      this.checkUploadAccount(job)
+      return session.transport.uploadFile(localPath, remotePath, (sent, total) => {
+        const percent = total > 0 ? Math.round((sent / total) * 100) : 100
+        if (percent - lastPercent >= 5 || percent === 100) {
+          lastPercent = percent
+          this.jobView(job, 'preparing', `Uploading ${basename(localPath)} to Colab: ${percent}%`)
+        }
+      })
+    })
     return remotePath
   }
 
@@ -2368,12 +2563,20 @@ export class ColabSessionEngine implements ColabTrainingService {
     return true
   }
 
+  private checkUploadAccount(job: JobRun): void {
+    job.signal.throwIfAborted()
+    const account = this.auth.getState()
+    if (job.request.uploadSignedInAt && (account.status !== 'signed-in' || account.account.signedInAt !== job.request.uploadSignedInAt)) {
+      throw new JobFailure('Google sign-in changed. Confirm the training location again before uploading.')
+    }
+  }
+
   private async executeJob(job: JobRun): Promise<ColabJobResult> {
     const { request, handlers } = job
     let exitCode: number | null = null
     try {
       await this.startup
-      job.signal.throwIfAborted()
+      this.checkUploadAccount(job)
       if (!this.auth.isSignedIn()) {
         return this.result(job, 'failed', null, 'Sign in to Google before training on Colab.', notSignedInGuidance())
       }
@@ -2470,12 +2673,22 @@ export class ColabSessionEngine implements ColabTrainingService {
         await this.cleanupCanceled(job).catch((cleanupError: unknown) => {
           this.log.warn('Cleanup after canceling the Colab job failed:', describeError(cleanupError))
         })
+        if (request.localReady && job.signal.reason === request.localReady && !job.cancelRequested && !job.detach && !this.disposed) {
+          if (this.hasLeftovers()) {
+            return this.result(job, 'failed', null, 'Could not confirm release of the Colab GPU. Check Colab before retrying.', null)
+          }
+          return this.result(job, 'fallback-to-local', null, 'This computer became available before Colab assigned a GPU.', null)
+        }
         return this.result(job, 'canceled', exitCode, job.detach
           ? 'NAM-BOT closed while this job was training; the training keeps running on Colab.'
           : 'Training on Colab was canceled.', null)
       }
+      const canFallback = this.canFallback(job)
+      if (error instanceof NoEligibleGpuError && this.canYieldToLocal(job)) {
+        return this.result(job, 'fallback-to-local', null, error.message, null)
+      }
       if (error instanceof GaveUpWaitingError) {
-        const fallback = this.settings.fallbackToLocal
+        const fallback = canFallback
         const guidance = gaveUpWaitingGuidance(error.kind, error.waitedMs / 60_000, fallback)
         handlers.onLog(fallback
           ? 'Colab did not provide a GPU within the wait limit; this job trains on this computer instead.'
@@ -2485,7 +2698,7 @@ export class ColabSessionEngine implements ColabTrainingService {
           : 'Colab did not provide a GPU within the wait limit.', guidance)
       }
       if (error instanceof AccountBlockedError) {
-        const fallback = this.settings.fallbackToLocal
+        const fallback = canFallback
         handlers.onLog(fallback
           ? 'Google has blocked this account from Colab GPUs. NAM-BOT does not try again by itself; this job trains on this computer instead.'
           : 'Google has blocked this account from Colab GPUs. NAM-BOT does not try again by itself.')

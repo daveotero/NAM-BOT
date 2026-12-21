@@ -1,4 +1,5 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
+import type { TrainingLocationChange } from '../../shared/training'
 
 import {
   DEFAULT_COLAB_SETTINGS,
@@ -34,6 +35,9 @@ export interface ColabState {
   /** The last account or runtime action that failed, in words for the user. */
   actionError: string | null
   settingsError: string | null
+  pendingLocation: TrainingLocationChange | null
+  locationError: string | null
+  changeLocation: (change: TrainingLocationChange) => Promise<boolean>
 
   /** Reads the current state and follows pushed updates. Returns the unsubscribe function. */
   connect: () => () => void
@@ -59,10 +63,10 @@ export function createColabStore(getApi: () => ColabRendererApi | null): ColabSt
   return create<ColabState>((set, get) => {
     const applyAuthState = (authState: ColabAuthState): void => {
       authRevision += 1
-      const wasSignedIn = get().authState.status === 'signed-in'
+      const previous = get().authState
       set({ authState })
       if (authState.status === 'signed-in') {
-        if (!wasSignedIn || get().gpuOptions.length === 0) {
+        if (previous.status !== 'signed-in' || previous.account.tier !== authState.account.tier || get().gpuOptions.length === 0) {
           void get().loadGpuOptions()
         }
       } else if (authState.status === 'signed-out') {
@@ -91,6 +95,23 @@ export function createColabStore(getApi: () => ColabRendererApi | null): ColabSt
       isSavingSettings: false,
       actionError: null,
       settingsError: null,
+      pendingLocation: null,
+      locationError: null,
+      changeLocation: async change => {
+        if (get().isSavingSettings) return false
+        settingsRevision += 1
+        set({ pendingLocation: null, locationError: null, isSavingSettings: true })
+        try {
+          const settings = await window.namBot.jobs.changeTrainingLocation(change)
+          set({ settings })
+          return true
+        } catch (error) {
+          set({ locationError: getErrorMessage(error) })
+          return false
+        } finally {
+          set({ isSavingSettings: false })
+        }
+      },
 
       connect: () => {
         const api = getApi()
@@ -221,6 +242,7 @@ export function createColabStore(getApi: () => ColabRendererApi | null): ColabSt
       saveSettings: async (settings) => {
         const api = getApi()
         if (!api) return
+        settings = { ...settings, trainingLocation: get().settings.trainingLocation }
         settingsRevision += 1
         const revision = settingsRevision
         const previous = get().settings

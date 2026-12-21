@@ -1,6 +1,6 @@
 import { normalizeJobTrainingTarget, type JobRuntimeState } from '../../../shared/training'
 import type { ColabSessionPhase, ColabSessionStatus } from '../../state/colab-api'
-import { getColabQueueState } from '../jobs/job-helpers'
+import { getColabQueueState, getRuntimeLane } from '../jobs/job-helpers'
 import { getColabPhaseSentence } from './colab-presentation'
 
 const PHASES: readonly ColabSessionPhase[] = [
@@ -39,6 +39,19 @@ function getFallbackHeadline(runtime: JobRuntimeState): string {
   return isFinished(runtime) ? 'Moved to this computer' : 'Training on this computer instead'
 }
 
+/** Keep the actual lane independent of both the default and the job's original request. */
+export function runtimeLocation(runtime: JobRuntimeState, session: ColabSessionStatus, compact = false): string {
+  if (getRuntimeLane(runtime) === 'both') return 'Both'
+  if (getRuntimeLane(runtime) === 'colab' && !runtime.colab?.fallback) {
+    const gpu = getJobColabView(runtime, session)?.gpu || runtime.deviceSummary?.deviceName
+    return [compact ? 'Colab' : 'Google Colab', gpu].filter(Boolean).join(' ')
+  }
+  const device = runtime.deviceSummary
+  const hardware = device?.acceleratorUsed === 'gpu' ? device.deviceName || 'GPU' : device?.acceleratorUsed?.toUpperCase()
+  const label = compact ? 'Local' : 'This computer'
+  return [label, hardware, runtime.colab?.fallback ? '(fallback)' : null].filter(Boolean).join(' · ')
+}
+
 /**
  * What to show about Colab for one job: the live session when it is working on this job,
  * otherwise what the queue recorded on the job itself.
@@ -51,7 +64,7 @@ export function getJobColabView(runtime: JobRuntimeState, session: ColabSessionS
   const fallback = recorded?.fallback
     ? { headline: getFallbackHeadline(runtime), reason: recorded.fallback.reason }
     : null
-  const base = { gpu: recorded?.gpu ?? null, fallback }
+  const base = { gpu: fallback ? null : recorded?.gpu ?? null, fallback }
   if (isFinished(runtime) || fallback) {
     return { ...base, live: null }
   }

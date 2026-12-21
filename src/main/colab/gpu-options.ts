@@ -1,6 +1,7 @@
 // Which Colab GPUs an account can use, what they cost, and which one a job should ask for.
 import type { ColabGpuOption, ColabTier } from '../types/colab'
-import { ColabRuntimeSpec, ColabRuntimeSpecKey, pickCheapestGpuSpec } from './colab-api'
+import { colabGpuOrder } from '../../shared/colab-gpu'
+import type { ColabRuntimeSpec, ColabRuntimeSpecKey } from './colab-api'
 
 export const AUTO_GPU_ID = 'auto'
 
@@ -30,15 +31,15 @@ function unitsPerHour(key: ColabRuntimeSpecKey, tier: ColabTier): number | null 
   return MEASURED_UNITS_PER_HOUR[key.accelerator.toUpperCase()] ?? null
 }
 
-/** 'auto' first (the cheapest eligible GPU), then every GPU Colab lists, cheapest first. */
+/** Automatic first, then the individual GPUs Colab lists. */
 export function buildGpuOptions(specs: ColabRuntimeSpec[], tier: ColabTier): ColabGpuOption[] {
   const gpus = specs.filter((spec) => spec.key.variant === 'VARIANT_GPU').sort((a, b) => rank(a.key) - rank(b.key))
-  const cheapest = pickCheapestGpuSpec(specs)
+  const [recommended] = resolveGpuCandidates(specs, AUTO_GPU_ID)
   const auto: ColabGpuOption = {
     id: AUTO_GPU_ID,
-    label: cheapest ? `Automatic (${gpuLabel(cheapest)})` : 'Automatic',
-    computeUnitsPerHour: cheapest ? unitsPerHour(cheapest, tier) : null,
-    eligible: cheapest !== null || specs.length === 0
+    label: 'Automatic (recommended)',
+    computeUnitsPerHour: recommended ? unitsPerHour(recommended, tier) : null,
+    eligible: Boolean(recommended) || specs.length === 0
   }
   const seen = new Set<string>()
   const options: ColabGpuOption[] = [auto]
@@ -53,23 +54,10 @@ export function buildGpuOptions(specs: ColabRuntimeSpec[], tier: ColabTier): Col
   return options
 }
 
-/**
- * The GPUs to ask Colab for, in order: the preferred one when the account may use it, then
- * the cheapest eligible GPU (T4) as the fallback when the preferred one has no capacity.
- */
 export function resolveGpuCandidates(specs: ColabRuntimeSpec[], preferredGpu: string): ColabRuntimeSpecKey[] {
-  const cheapest = pickCheapestGpuSpec(specs)
-  const preferred = preferredGpu === AUTO_GPU_ID
-    ? null
-    : specs.find((spec) => spec.eligible && spec.key.variant === 'VARIANT_GPU' && gpuOptionId(spec.key).toUpperCase() === preferredGpu.toUpperCase())?.key ?? null
-  const candidates: ColabRuntimeSpecKey[] = []
-  if (preferred) {
-    candidates.push(preferred)
-  }
-  if (cheapest && (!preferred || gpuOptionId(cheapest) !== gpuOptionId(preferred))) {
-    candidates.push(cheapest)
-  }
-  return candidates
+  const eligible = new Map(specs.filter(spec => spec.eligible && spec.key.variant === 'VARIANT_GPU')
+    .map(spec => [gpuOptionId(spec.key), spec.key]))
+  return colabGpuOrder([...eligible.keys()], preferredGpu).flatMap(id => eligible.get(id) ?? [])
 }
 
 export function parseTier(raw: string): ColabTier {

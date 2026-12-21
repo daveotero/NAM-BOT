@@ -1,4 +1,4 @@
-import type { JSX } from 'react'
+import type { JSX, ReactNode } from 'react'
 
 export type DiagnosticStatus = 'pass' | 'warn' | 'fail' | 'skip'
 
@@ -38,7 +38,7 @@ export function formatCheckedAt(checkedAt: string, now: Date = new Date()): stri
 }
 
 /** The dashboard and Diagnostics use the same reading hierarchy and status language. */
-export default function DiagnosticSummaryCard({ summary }: { summary: DiagnosticSummary }): JSX.Element {
+export default function DiagnosticSummaryCard({ summary, children }: { summary: DiagnosticSummary; children?: ReactNode }): JSX.Element {
   return (
     <div className="diagnostic-summary-card">
       <div className="diagnostic-summary-heading">
@@ -48,7 +48,7 @@ export default function DiagnosticSummaryCard({ summary }: { summary: Diagnostic
         </span>
       </div>
       <strong className="diagnostic-summary-label">{summary.label}</strong>
-      <p className="diagnostic-summary-detail">{summary.detail}</p>
+      <p className="diagnostic-summary-detail">{summary.detail} {children}</p>
       {summary.checkedAt && (
         <small className="diagnostic-summary-time">Checked {formatCheckedAt(summary.checkedAt)}</small>
       )}

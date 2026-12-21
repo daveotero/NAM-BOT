@@ -105,6 +105,31 @@ describe('time limits on Colab network calls', () => {
     expect(seen.every((request) => request.url.startsWith('https://colaboratory.googleapis.com/') && request.signal?.aborted === true)).toBe(true)
   })
 
+  it('reports the accepted create operation before a canceled poll can lose it', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchMock = vi.fn(async () => new Response('{"name":"operations/accepted","done":false}'))
+      vi.stubGlobal('fetch', fetchMock)
+      const abort = new AbortController()
+      const api = new ColabApiClient(async () => 'test-access')
+      const operations: string[] = []
+      const attempt = api.createRuntimeAndWait({ variant: 'VARIANT_GPU', accelerator: 'L4', shape: 'SHAPE_STANDARD' }, {
+        signal: abort.signal,
+        onOperation: operation => {
+          operations.push(operation.name)
+          abort.abort()
+        }
+      })
+      const stopped = expect(attempt).rejects.toMatchObject({ name: 'AbortError' })
+      await vi.advanceTimersByTimeAsync(3_001)
+      await stopped
+      expect(operations).toEqual(['operations/accepted'])
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('gives the Google token refresh a limit', async () => {
     stubStalledFetch()
     vi.useFakeTimers()

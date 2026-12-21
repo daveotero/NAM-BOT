@@ -12,6 +12,7 @@ import { isActiveRuntime } from '../jobs/job-helpers'
 import { useTerminalLogs } from '../../hooks/useTerminalLogs'
 import TrainingStatistics from './TrainingStatistics'
 import ColabSessionPanel from '../colab/ColabSessionPanel'
+import ColabSummaryCard from '../colab/ColabSummaryCard'
 import DiagnosticSummaryCard, { type DiagnosticStatus, type DiagnosticSummary } from '../../components/DiagnosticSummaryCard'
 
 interface DashboardProps {
@@ -345,6 +346,7 @@ export default function Dashboard({ onNavigate }: DashboardProps): JSX.Element {
         <section className="console-panel" aria-label="Diagnostics summary">
           <div className="console-panel-heading"><h2>Diagnostics</h2><button className="console-link" onClick={() => onNavigate('/diagnostics')}>Open diagnostics →</button></div>
           <div className="diagnostic-summary-grid dashboard-diagnostics">
+            <ColabSummaryCard />
             {diagnosticsCards.map(card => <DiagnosticSummaryCard key={card.title} summary={card} />)}
           </div>
         </section>

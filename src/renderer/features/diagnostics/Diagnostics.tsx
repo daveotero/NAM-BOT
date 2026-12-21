@@ -24,7 +24,7 @@ import DiagnosticSummaryCard, {
 import { useColabStore } from '../../state/colab-store'
 import ColabAlternativePanel from '../colab/ColabAlternativePanel'
 import { getColabDiagnosticRows } from '../colab/colab-diagnostics'
-import { getColabDiagnosticSummary } from '../colab/colab-presentation'
+import ColabSummaryCard from '../colab/ColabSummaryCard'
 
 const DIAGNOSTICS_SECTIONS = [
   { id: 'diagnostics-overview', label: 'Overview' },
@@ -1088,7 +1088,7 @@ function buildBackendAction(settings: AppSettings | null, failure: BackendCheckR
     return {
       title: 'Fix This First',
       headline: 'Conda is not reachable',
-      body: 'NAM-BOT cannot train until it can launch Conda from the desktop app.',
+      body: 'Training on this computer requires Conda. Google Colab jobs can run without it.',
       steps: ['Open a terminal.', `Run ${condaLookupCommand}.`, 'Copy the full Conda executable path into Settings.', 'Return here and click Re-check All.'],
       commands: [{ label: 'Find Conda', command: condaLookupCommand }],
       verify: 'The Backend tile should change to Ready.',
@@ -1409,7 +1409,7 @@ export default function Diagnostics() {
   const acceleratorGuidance = getAcceleratorGuidance(acceleratorDiagnostics, settings)
   const diagnosticsJson = JSON.stringify(buildDiagnosticsExportPayload(settings, validation, acceleratorDiagnostics, trainingLaunchDiagnostics), null, 2)
   const aiTroubleshootingPrompt = buildAiTroubleshootingPrompt(settings, validation, acceleratorDiagnostics, trainingLaunchDiagnostics)
-  const tiles = [...getSummaryTiles(validation, acceleratorDiagnostics, trainingLaunchDiagnostics, namVersionInfo), getColabDiagnosticSummary(colab)]
+  const tiles = getSummaryTiles(validation, acceleratorDiagnostics, trainingLaunchDiagnostics, namVersionInfo)
   const actions = buildActionItems(settings, validation, acceleratorDiagnostics, trainingLaunchDiagnostics, namVersionInfo, acceleratorGuidance)
   const matrixGroups: MatrixGroup[] = [
     { title: 'Backend', rows: getBackendRows(validation) },
@@ -1485,6 +1485,7 @@ export default function Diagnostics() {
       <div className="panel editor-sheet">
         <PropertySection id="diagnostics-overview" title="Overview">
           <div className="diagnostic-summary-grid">
+            <ColabSummaryCard />
             {tiles.map((tile) => <DiagnosticSummaryCard key={tile.title} summary={tile} />)}
           </div>
           {diagnosticErrors.length > 0 && (
@@ -1496,7 +1497,7 @@ export default function Diagnostics() {
 
         <PropertySection id="diagnostics-actions" title="Actions">
           <ActionCenter actions={actions} allReady={isSetupReady(validation, acceleratorDiagnostics, trainingLaunchDiagnostics)} onOpenSettings={() => navigate('/settings')} />
-          <ColabAlternativePanel acceleratorDiagnostics={acceleratorDiagnostics} onOpenSettings={() => navigate('/settings')} />
+          <ColabAlternativePanel acceleratorDiagnostics={acceleratorDiagnostics} onOpenSettings={() => navigate('/settings?section=colab')} />
         </PropertySection>
         <DiagnosticMatrix groups={matrixGroups} />
 

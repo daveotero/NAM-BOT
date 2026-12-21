@@ -15,6 +15,7 @@ import Presets from './features/presets/Presets'
 import About from './features/about/About'
 import Dashboard from './features/dashboard/Dashboard'
 import AppStatusBar from './components/AppStatusBar'
+import TrainingLocationDialog from './features/colab/TrainingLocationDialog'
 import AppDialogs from './components/AppDialogs'
 import { getSectionLabel } from './components/title-bar-state'
 import { buildJobEditorSession, createNewJobDraft, serializeJobEditorSession } from './features/jobs/jobEditorSession'
@@ -92,7 +93,9 @@ function AppShell() {
       case 'new-job':
         setBatchEditorSession(null)
         setPresetEditorSession(null)
-        setJobEditorSession(buildJobEditorSession('New Job', createNewJobDraft({ presets, settings }), settings))
+        setJobEditorSession(buildJobEditorSession('New Job', createNewJobDraft({
+          presets, settings
+        }), settings))
         navigate('/jobs')
         return
       case 'new-preset':
@@ -257,6 +260,7 @@ function AppShell() {
         </div>
       </main>
       <AppStatusBar onNavigate={path => requestAction({ type: 'navigate', path })} />
+      <TrainingLocationDialog />
 
       <ConfirmDialog
         isOpen={pendingAction !== null}

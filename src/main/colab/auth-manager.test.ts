@@ -125,7 +125,7 @@ describe('ColabAuthManager', () => {
     const signIn = manager.signIn()
     await clock.flush()
     fake.failSignIn('Google sign-in failed: access_denied')
-    expect(await signIn).toMatchObject({ status: 'error', needsReauth: true, message: expect.stringContaining('access_denied') })
+    expect(await signIn).toMatchObject({ status: 'error', needsReauth: true, message: expect.not.stringContaining('access_denied') })
 
     const noClient = setup({ signedIn: false, client: false })
     expect(await noClient.manager.signIn()).toMatchObject({ status: 'error', needsReauth: false })

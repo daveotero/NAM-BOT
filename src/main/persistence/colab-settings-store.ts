@@ -64,6 +64,7 @@ export function createColabStateStore(): ColabStateStore {
         atomicWriteFileSync(userDataFile(STATE_FILE), serialized, { backup: false })
       } catch (error) {
         log.error('Failed to save the Colab session state:', error)
+        throw error
       }
     },
     clear: (): void => {

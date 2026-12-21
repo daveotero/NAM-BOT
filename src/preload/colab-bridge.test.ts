@@ -91,6 +91,7 @@ describe('preload colab bridge', () => {
   it('saveSettings invokes colab:saveSettings with the settings and resolves with what was stored', async () => {
     const settings: ColabSettings = {
       enabled: true,
+      trainingLocation: 'colab',
       preferredGpu: 'fake-gpu',
       keepWarmMinutes: 500,
       maxQueueWaitMinutes: 30,

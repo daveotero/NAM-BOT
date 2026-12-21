@@ -128,9 +128,11 @@ describe('buildDraftFromFrozenJob', () => {
   })
 })
 
-it('preserves report selections through batch templates and frozen-run copies', () => {
-  const template = buildTemplate({ saveTrainingHtml: true, saveTrainingImage: false })
+it('copies reports and drops legacy locations from batch templates and frozen-run copies', () => {
+  const template = buildTemplate({ trainingTarget: 'colab', saveTrainingHtml: true, saveTrainingImage: false })
   const batch = buildDraftFromTemplateForOutput({ template, outputAudioPath: '/captures/new.wav', batchId: 'batch', batchSourceName: 'Template' })
-  expect(batch).toMatchObject({ saveTrainingHtml: true, saveTrainingImage: false })
-  expect(buildDraftFromFrozenJob(template)).toMatchObject({ saveTrainingHtml: true, saveTrainingImage: false })
+  for (const recipe of [batch, buildDraftFromFrozenJob(template)]) {
+    expect(recipe).toMatchObject({ saveTrainingHtml: true, saveTrainingImage: false })
+    expect(recipe).not.toHaveProperty('trainingTarget')
+  }
 })

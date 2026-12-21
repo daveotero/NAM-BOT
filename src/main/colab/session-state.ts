@@ -32,12 +32,21 @@ export interface PersistedRefusal {
   attempt: number
 }
 
+/** A create can finish after the caller stopped polling, even after app exit. */
+export interface PendingCreate {
+  name: string
+  account: string | null
+  operation: string | null
+  observed: boolean
+}
+
 export interface PersistedState {
   version: 1
   runtime: PersistedRuntime | null
   job: PersistedJob | null
   /** Names of runtimes this installation asked Colab to create and has not seen deleted. */
   knownRuntimes: string[]
+  pendingCreate: PendingCreate | null
   /** Epoch ms of recent creations, for pacing. */
   createTimes: number[]
   refusal: PersistedRefusal | null
@@ -51,7 +60,7 @@ export interface PersistedState {
 }
 
 export function emptyState(): PersistedState {
-  return { version: 1, runtime: null, job: null, knownRuntimes: [], createTimes: [], refusal: null, blockedAt: null, cooldownAccount: null }
+  return { version: 1, runtime: null, job: null, knownRuntimes: [], pendingCreate: null, createTimes: [], refusal: null, blockedAt: null, cooldownAccount: null }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -102,6 +111,16 @@ export function parseState(serialized: string | null): PersistedState {
   }
   if (Array.isArray(value.knownRuntimes)) {
     state.knownRuntimes = value.knownRuntimes.filter((name): name is string => typeof name === 'string')
+  }
+  const pending = value.pendingCreate
+  if (isRecord(pending) && typeof pending.name === 'string' && /^runtimes\/nam-bot-[a-f0-9]{20}$/.test(pending.name)
+    && state.knownRuntimes.includes(pending.name) && state.runtime?.name !== pending.name) {
+    state.pendingCreate = {
+      name: pending.name,
+      account: typeof pending.account === 'string' ? pending.account : null,
+      operation: typeof pending.operation === 'string' && /^operations\/[\w.-]+$/.test(pending.operation) ? pending.operation : null,
+      observed: pending.observed === true
+    }
   }
   if (Array.isArray(value.createTimes)) {
     state.createTimes = value.createTimes.filter((time): time is number => typeof time === 'number' && Number.isFinite(time))

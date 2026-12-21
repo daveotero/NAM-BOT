@@ -8,6 +8,8 @@ The title bar shows the NAM-BOT wordmark and current section above the scrolling
 
 The sidebar, page command strip, and bottom status bar are shared across screens. The status bar shows the backend, accelerator, current job, and queue state, with links to Diagnostics and Jobs. Active training takes precedence over a pending queue pause. Page actions belong to their feature components: Jobs, Presets, Settings, and Diagnostics render into `WorkspaceToolbar` through a React portal. The shell does not own their save, validation, or queue logic.
 
+Open **Training location** in the status bar to choose **This computer**, **Google Colab** or **Both** without leaving the current screen. The check mark shows the same selection as Settings. Use Tab or the up/down arrows to move, Enter or Space to select, and Escape to close. Signing in leaves the selection alone. Changing it updates waiting and future jobs without disturbing open edits, running jobs or a queue pause. NAM-BOT asks before making existing local work eligible for upload. Cancel keeps the previous selection.
+
 Navigation uses `AppCommand` and the unsaved-editor guard. See the [Jobs](jobs-system.md), [Presets](presets-system.md), [Settings](settings.md), and [Dashboard](dashboard.md) guides for user workflows.
 
 ## Platform behavior

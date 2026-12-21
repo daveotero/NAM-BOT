@@ -1,25 +1,34 @@
-import { useEffect, type JSX } from 'react'
+import { useState, type JSX } from 'react'
 
+import { TRAINING_LOCATION } from '../../../shared/training'
 import { DraftNumberInput } from '../../components/DraftInput'
+import NamBotWordmark from '../../components/NamBotWordmark'
 import { useColabStore } from '../../state/colab-store'
 import { readWholeNumber } from '../../utils/number-input'
 import type { ColabSettings } from '../../state/colab-api'
 import {
+  BOTH_TRAINING_HINT,
   buildGpuChoices,
   getColabTierLabel,
-  getTierStatement,
   getUnitRateHint,
   isPreferredGpuUnavailable,
   needsReauth
 } from './colab-presentation'
+import { canSelectLocation, selectTrainingLocation } from './training-location'
+import TrainingLocationSelector from './TrainingLocationSelector'
 
 const FREE_KEEP_WARM_REASON = 'Free accounts, and accounts whose plan Google does not report, give the GPU back as soon as the queue is empty. Jobs already queued still run back to back on the same GPU.'
 
 /** The Google Colab settings: account first, then how NAM-BOT should manage the GPU. */
 export default function ColabSettingsSection(): JSX.Element {
   const available = useColabStore((state) => state.available)
+  const ready = useColabStore(state => canSelectLocation(state, 'local'))
+  const canUseColab = useColabStore(state => canSelectLocation(state, 'colab'))
   const authState = useColabStore((state) => state.authState)
   const settings = useColabStore((state) => state.settings)
+  const gpu = useColabStore(state => state.status.runtime?.gpu)
+  const colabBusy = useColabStore(state => Boolean(state.status.jobId && state.status.runtime))
+  const [showBalanceHelp, setShowBalanceHelp] = useState(false)
   const gpuOptions = useColabStore((state) => state.gpuOptions)
   const isLoadingGpuOptions = useColabStore((state) => state.isLoadingGpuOptions)
   const gpuOptionsError = useColabStore((state) => state.gpuOptionsError)
@@ -37,10 +46,6 @@ export default function ColabSettingsSection(): JSX.Element {
   const signingIn = isSignInPending || authState.status === 'signing-in'
   const tier = signedIn ? authState.account.tier : null
 
-  useEffect(() => {
-    if (signedIn) void loadGpuOptions()
-  }, [signedIn, loadGpuOptions])
-
   if (!available) {
     return <p className="ui-text-body">Google Colab training is not available in this build of NAM-BOT.</p>
   }
@@ -49,28 +54,34 @@ export default function ColabSettingsSection(): JSX.Element {
     void saveSettings({ ...useColabStore.getState().settings, ...patch })
   }
   const fallbackUnavailable = settings.maxQueueWaitMinutes === 0
-  const unitRate = getUnitRateHint(gpuOptions, settings.preferredGpu, tier)
+  const unitRate = getUnitRateHint(gpuOptions, settings.preferredGpu, tier, gpu)
   // Free and unknown plans give the GPU back as soon as the queue is empty, whatever is stored.
   const paid = tier === 'pro' || tier === 'pro_plus'
 
   return (
     <>
+      <div className="colab-intro">
+        <NamBotWordmark />
+        <p className="ui-text-body">{signedIn
+          ? 'Training location applies to waiting and new jobs. Running jobs stay where they are.'
+          : 'Train your models on Google’s cloud GPUs without installing Python or NAM locally. NAM-BOT uploads your training audio and automatically downloads the finished models.'}</p>
+      </div>
       <div className="property-row">
         <span className="form-label">Google account</span>
-        <div className="property-control">
+        <div className="property-control" id="colab-account-control">
           {signedIn ? (
             <div className="colab-account">
               <span className="ui-text-body">{authState.account.email ?? 'Signed in to Google'}</span>
               <span className="queue-status-badge successful">{getColabTierLabel(authState.account.tier)}</span>
-              <button type="button" className="btn btn-sm btn-secondary" disabled={isSigningOut}
-                title="Releases any Google GPU and removes the sign-in from this computer."
+              <button type="button" className="btn btn-sm btn-secondary" disabled={isSigningOut || colabBusy}
+                title={colabBusy ? 'Finish or stop the Colab job before signing out.' : 'Releases any Google GPU and removes the sign-in from this computer.'}
                 onClick={() => void signOut()}>
                 {isSigningOut ? 'Signing Out' : 'Sign Out'}
               </button>
             </div>
           ) : (
             <div className="colab-account">
-              <button type="button" className="btn btn-green" disabled={signingIn} onClick={() => void signIn()}>
+              <button type="button" className="btn btn-blue" disabled={signingIn} onClick={() => void signIn()}>
                 {signingIn ? 'Waiting for Google' : needsReauth(authState) ? 'Sign In Again' : 'Sign in with Google'}
               </button>
               {signingIn && <button type="button" className="btn btn-secondary" onClick={() => void cancelSignIn()}>Cancel</button>}
@@ -82,33 +93,50 @@ export default function ColabSettingsSection(): JSX.Element {
           {signingIn && <p className="property-hint">Finish signing in in your browser, then come back to NAM-BOT.</p>}
           {authState.status === 'error' && <p role="alert" className="operation-error">{authState.message}</p>}
           {actionError && <p role="alert" className="operation-error">{actionError}</p>}
-          <p className="property-hint">{getTierStatement(tier)}</p>
+          {signedIn && !settings.enabled && !signingIn && (
+            <div className="colab-account">
+              <p className="property-hint">Colab training was turned off on this computer.</p>
+              <button type="button" className="btn btn-sm btn-blue" onClick={() => update({ enabled: true })}>Restore Colab training</button>
+            </div>
+          )}
         </div>
       </div>
 
+      <div className="property-row">
+        <span className="form-label" id="training-location-label"
+          title="Applies to waiting and new jobs across the queue.">Training location</span>
+        <div className="property-control">
+          <TrainingLocationSelector id="training-location" value={settings.trainingLocation}
+            disabled={!ready} canUseColab={canUseColab} reasonId={!canUseColab ? 'colab-account-control' : undefined}
+            onChange={target => void selectTrainingLocation(target)} />
+          {settings.trainingLocation !== 'local' && <p className="property-hint">
+            {!signedIn || !settings.enabled ? `${TRAINING_LOCATION[settings.trainingLocation]} is selected. Connect to Colab before queuing, or choose This computer.`
+              : settings.trainingLocation === 'both' ? BOTH_TRAINING_HINT : 'Colab runs upload training audio to Google and may use paid compute units.'}
+          </p>}
+        </div>
+      </div>
+      {settingsError && <p role="alert" className="operation-error">{settingsError}</p>}
       {signedIn && (
         <>
-          <div className="property-row property-row-checkbox">
-            <span className="form-label">Colab training</span>
-            <div className="property-control">
-              <label className="property-check-option" title="Offer Google Colab as a place to train when you create a job.">
-                <input type="checkbox" checked={settings.enabled} onChange={(event) => update({ enabled: event.target.checked })} />
-                <span className="label-text">Enable training on Google Colab</span>
-              </label>
-            </div>
-          </div>
-
           <div className="property-row">
             <label className="form-label" htmlFor="colab-gpu">GPU</label>
             <div className="property-control">
               <select id="colab-gpu" className="form-select" value={settings.preferredGpu}
-                title="Which Google GPU to ask for. Automatic takes the cheapest one your plan allows."
+                title="Automatic tries L4 whenever Google offers it to your account, then T4. A healthy session stays in use."
                 onChange={(event) => update({ preferredGpu: event.target.value })}>
                 {buildGpuChoices(gpuOptions, settings.preferredGpu, tier ?? 'unknown').map((choice) => (
                   <option key={choice.value} value={choice.value} disabled={choice.disabled}>{choice.label}</option>
                 ))}
               </select>
-              {unitRate && <p className="property-hint">{unitRate}</p>}
+              {paid && <div className="colab-account">
+                <span className="property-hint colab-rate">{unitRate ?? 'Hourly rate unavailable'}</span>
+                <button type="button" className="colab-info" aria-label="About compute unit balance"
+                  aria-expanded={showBalanceHelp} aria-controls="colab-balance-help"
+                  onClick={() => setShowBalanceHelp(!showBalanceHelp)}>ⓘ</button>
+              </div>}
+              {paid && <p className="property-hint" hidden={!showBalanceHelp} id="colab-balance-help">
+                Google doesn’t share your remaining balance with NAM-BOT. Check it in Colab. Hourly rates are estimates.
+              </p>}
               {isLoadingGpuOptions && <p className="property-hint">Asking Google which GPUs you can use...</p>}
               {isPreferredGpuUnavailable(gpuOptions, settings.preferredGpu) && (
                 <p className="property-hint">Your saved GPU is not available to this account, so NAM-BOT picks one automatically.</p>
@@ -131,7 +159,7 @@ export default function ColabSettingsSection(): JSX.Element {
                 disabled={!paid} aria-describedby={paid ? undefined : 'colab-keep-warm-hint'}
                 value={paid ? settings.keepWarmMinutes : 0} parse={(text) => readWholeNumber(text, 0)}
                 onValueChange={(keepWarmMinutes) => update({ keepWarmMinutes })} />
-              {paid && settings.keepWarmMinutes > 0 && <p className="property-hint">A GPU kept ready is expected to spend compute units.</p>}
+              {paid && settings.keepWarmMinutes > 0 && <p className="property-hint colab-idle-warning">An idle GPU still uses compute units. Set to 0 to release it after training.</p>}
               {!paid && <p id="colab-keep-warm-hint" className="property-hint">Paid plans only. Queued jobs still run back to back on one GPU.</p>}
             </div>
           </div>
@@ -169,7 +197,6 @@ export default function ColabSettingsSection(): JSX.Element {
               </label>
             </div>
           </div>
-          {settingsError && <p role="alert" className="operation-error">{settingsError}</p>}
         </>
       )}
     </>
