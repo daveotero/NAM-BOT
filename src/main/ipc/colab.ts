@@ -9,7 +9,7 @@ import log from 'electron-log/main'
 import { createColabTrainingService } from '../colab'
 import { resolveColabOAuthClient } from '../persistence/colab-oauth-client'
 import { getColabService, getColabSettings, isColabSigningOut, setColabService, setColabSettings, setColabSigningOut } from '../persistence/colab-service-registry'
-import { normalizeColabSettings } from '../types/colab'
+import { effectiveColabLimit, normalizeColabSettings } from '../types/colab'
 import { createColabStateStore, getColabTokenFilePath, loadColabSettings, saveColabSettings } from '../persistence/colab-settings-store'
 import { createColabTokenStore } from '../persistence/colab-token-store'
 import type {
@@ -152,7 +152,18 @@ export function initializeColab(): ColabTrainingService | null {
 
 /** Saves the settings, then tells the registry and the running service. Returns what was stored. */
 export function applyColabSettings(input: unknown): ColabSettings {
-  const saved = saveColabSettings(input)
+  const settings = normalizeColabSettings(input)
+  const auth = getColabService()?.getAuthState() ?? { status: 'signed-out' }
+  // Editing an unrelated setting while offline must not erase (or transfer)
+  // a saved preference. Only a new opt-in needs current paid verification.
+  const previous = getColabSettings()
+  const unchanged = previous.maxSimultaneousJobs === 2 && settings.maxSimultaneousJobs === 2 &&
+    previous.parallelSignedInAt === settings.parallelSignedInAt
+  if (!unchanged && (isColabSigningOut() || effectiveColabLimit(settings, auth) !== 2)) {
+    settings.maxSimultaneousJobs = 1
+    delete settings.parallelSignedInAt
+  }
+  const saved = saveColabSettings(settings)
   setColabSettings(saved)
   getColabService()?.updateSettings(saved)
   return saved
@@ -194,8 +205,9 @@ export function setupColabIpcHandlers(): void {
     const service = getColabService()
     return service ? service.listGpuOptions() : []
   })
-  handle('releaseRuntime', async (): Promise<void> => {
-    await getColabService()?.releaseRuntime()
+  handle('releaseRuntime', async (runtimeId: unknown): Promise<void> => {
+    if (typeof runtimeId !== 'string' || !runtimeId) throw new Error('Select the Colab GPU to release.')
+    await getColabService()?.releaseRuntime(runtimeId)
   })
   handle('getSettings', (): ColabSettings => getColabSettings())
   // Only the queue can change routing. A delayed GPU/settings save cannot bypass consent.

@@ -18,7 +18,7 @@ function AppStatusBar({ onNavigate }: AppStatusBarProps): JSX.Element {
   const queue = useAppStore(state => state.queue)
   const control = useAppStore(state => state.queueControl)
   const session = useColabStore(state => state.status)
-  // One local and one Colab run can be active at the same time.
+  // Each active run reports its own device, independent of the queue default.
   const activeRuns = queue.filter(job => isActiveRuntime(job.status)).map(job => {
     const percent = getProgressPercent(job)
     return { id: job.jobId, name: job.jobName, target: runtimeLocation(job, session, true), progress: percent === null ? '' : `${Math.round(percent)}%` }

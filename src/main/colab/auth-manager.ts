@@ -67,6 +67,10 @@ export class ColabAuthManager {
   constructor(private readonly options: ColabAuthManagerOptions) {
     this.seams = { ...realSeams, ...options.seams }
     this.tokens = this.loadTokens()
+    // A plan saved during a previous app session cannot authorize paid parallelism.
+    if (this.tokens?.account) {
+      this.tokens = { ...this.tokens, account: { ...this.tokens.account, tier: 'unknown' } }
+    }
     this.state = this.tokens ? { status: 'signed-in', account: this.accountOf(this.tokens) } : { status: 'signed-out' }
   }
 
@@ -112,6 +116,11 @@ export class ColabAuthManager {
     return this.state
   }
 
+  /** Invalidates asynchronous runtime lookups even on a repeat sign-in to the same account. */
+  getGeneration(): number {
+    return this.generation
+  }
+
   onState(listener: (state: ColabAuthState) => void): () => void {
     this.listeners.add(listener)
     return () => {
@@ -132,11 +141,11 @@ export class ColabAuthManager {
     return this.tokens ? this.accountOf(this.tokens).tier : 'unknown'
   }
 
-  signIn(): Promise<ColabAuthState> {
+  signIn(requiredEmail?: string): Promise<ColabAuthState> {
     if (this.pendingSignIn) {
       return this.pendingSignIn
     }
-    const pending = this.runSignIn().finally(() => {
+    const pending = this.runSignIn(requiredEmail).finally(() => {
       this.pendingSignIn = null
       this.signInAbort = null
     })
@@ -144,13 +153,13 @@ export class ColabAuthManager {
     return pending
   }
 
-  private async runSignIn(): Promise<ColabAuthState> {
+  private async runSignIn(requiredEmail?: string): Promise<ColabAuthState> {
     const client = this.options.oauthClient
     if (!client) {
       this.setState({ status: 'error', message: 'This build of NAM-BOT has no Google sign-in configured, so Colab training is not available.', needsReauth: false })
       return this.state
     }
-    const previous: ColabAuthState = this.tokens ? { status: 'signed-in', account: this.accountOf(this.tokens) } : { status: 'signed-out' }
+    const previous = this.state
     const abort = new AbortController()
     this.signInAbort = abort
     try {
@@ -162,12 +171,18 @@ export class ColabAuthManager {
         onAuthUrl: (authUrl) => this.setState({ status: 'signing-in', authUrl }),
         onGranted: (granted): void => {
           abort.signal.throwIfAborted()
+          if (requiredEmail && granted.email?.trim().toLowerCase() !== requiredEmail.trim().toLowerCase()) {
+            this.setState({ status: 'error', needsReauth: true,
+              message: 'Sign in to the original Google account to reconnect to the running Colab jobs.' })
+            return
+          }
           this.generation += 1
           const account: ColabAccount = { email: granted.email ?? null, tier: 'unknown', signedInAt: new Date(this.options.clock.now()).toISOString() }
           this.persist({ ...granted, account })
           this.setState({ status: 'signed-in', account })
         }
       })
+      if (this.state.status === 'error') return this.state
       this.options.logger.info('Signed in to Google for Colab training')
       await this.refreshTier()
       return this.state
@@ -182,7 +197,7 @@ export class ColabAuthManager {
         message: isNetworkError(error)
           ? 'Could not reach Google to sign in. Check the internet connection and try again.'
           : 'Google sign-in did not complete. Try signing in again.',
-        needsReauth: this.tokens === null
+        needsReauth: this.tokens === null || (previous.status === 'error' && previous.needsReauth)
       })
       return this.state
     }

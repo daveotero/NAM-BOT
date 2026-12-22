@@ -509,11 +509,13 @@ export function setupJobIpcHandlers(): void {
     return restoredDrafts
   })
 
-  ipcMain.handle('jobs:cancel', async (_event, jobId: string) => {
+  ipcMain.handle('jobs:cancel', async (_event, jobId: unknown) => {
+    if (typeof jobId !== 'string' || !jobId.trim()) throw new Error('Invalid job ID.')
     await queueManager.cancelJob(jobId)
   })
 
-  ipcMain.handle('jobs:forceStop', async (_event, jobId: string) => {
+  ipcMain.handle('jobs:forceStop', async (_event, jobId: unknown) => {
+    if (typeof jobId !== 'string' || !jobId.trim()) throw new Error('Invalid job ID.')
     await queueManager.forceStopJob(jobId)
   })
 

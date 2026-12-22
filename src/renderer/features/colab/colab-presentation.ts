@@ -1,4 +1,6 @@
 import { colabGpuOrder } from '../../../shared/colab-gpu'
+import { effectiveColabLimit } from '../../../main/types/colab'
+import { assignedGpus, colabSessions, combinedRate } from './colab-sessions'
 
 import type { DiagnosticSummary } from '../../components/DiagnosticSummaryCard'
 import type {
@@ -11,7 +13,7 @@ import type {
   ColabTier
 } from '../../state/colab-api'
 
-export const BOTH_TRAINING_HINT = 'Each job runs once on the next available device: this computer or one Colab GPU. Separate jobs can run in parallel. NAM-BOT uploads audio for Colab jobs to Google and may use paid compute units.'
+export const BOTH_TRAINING_HINT = 'Each job runs once on the next available device: this computer or a Colab GPU. Separate jobs can run in parallel. NAM-BOT uploads audio for Colab jobs to Google and may use paid compute units.'
 
 export type ColabTone = 'info' | 'active' | 'ready' | 'error' | 'muted'
 
@@ -52,6 +54,21 @@ export function getColabPhaseSentence(phase: ColabSessionPhase): string {
 export function getColabStatusMessage(status: ColabSessionStatus): string {
   const message = status.message.trim()
   return message.length > 0 ? message : getColabPhaseSentence(status.phase)
+}
+
+/** Only omit plain phase announcements. A recovery or progress detail can arrive in any phase. */
+export function getColabStatusDetail(phase: ColabSessionPhase, message: string, gpu?: string | null): string | null {
+  const announcement = message.trim().replace(/\.$/, '').toLowerCase()
+  if (phase === 'training') {
+    if (/^training(?: on (?:google )?colab)?$/.test(announcement)) return null
+    if (/^training on (?:a |the )?(?:google |google colab |colab )(?:[\w-]+ )?gpu$/.test(announcement)) return null
+    if (gpu && announcement === `training on the colab ${gpu.toLowerCase()} gpu`) return null
+  }
+  if (phase === 'starting-runtime' && gpu) {
+    if (message === `Colab assigned a ${gpu} GPU; starting it.`) return null
+    if (message === `Using the ready ${gpu} GPU.`) return 'Reusing the previous session.'
+  }
+  return message
 }
 
 export function getColabPhaseTone(phase: ColabSessionPhase): ColabTone {
@@ -262,6 +279,7 @@ export function getColabDiagnosticSummary({ available, authState, settings, stat
     return { title, status: 'skip', label: 'Signing In', detail: 'Finish the Google sign-in in your browser.', checkedAt: null }
   }
   if (authState.status === 'signed-out') {
+    if (status.cleanupPending) return { title, status: 'warn', label: 'Check GPU release', detail: 'Sign back in to the previous account.', checkedAt: null }
     return {
       title,
       status: 'skip',
@@ -271,18 +289,22 @@ export function getColabDiagnosticSummary({ available, authState, settings, stat
     }
   }
   const tier = getColabTierLabel(authState.account.tier)
-  const detail = status.runtime ? `${tier} · ${status.runtime.gpu}` : tier
+  const sessions = colabSessions(status)
+  const gpus = assignedGpus(status)
+  const detail = gpus.length ? `${tier} · ${gpus.join(' + ')}` : tier
   if (!settings.enabled) {
     return { title, status: 'skip', label: 'Training off', detail, checkedAt: null }
   }
-  if (status.phase === 'error' || status.guidance?.severity === 'error') {
+  if (sessions.some(entry => entry.phase === 'error' || entry.guidance?.severity === 'error')) {
     return { title, status: 'warn', label: 'Needs attention', detail, checkedAt: null }
   }
-  return { title, status: 'pass', label: status.phase === 'idle' ? 'Connected' : getColabPhaseLabel(status.phase), detail, checkedAt: null }
+  const phases = [...new Set(sessions.filter(entry => entry.phase !== 'idle').map(entry => getColabPhaseLabel(entry.phase)))]
+  return { title, status: 'pass', label: phases.join(' / ') || 'Connected', detail, checkedAt: null }
 }
 
 /** A plain statement of what the signed-in plan gives, from what NAM-BOT measured on Colab. */
 export function getTierStatement(tier: ColabTier | null): string {
+  if (!tier || tier === 'unknown') return 'Plan unverified. Colab may use paid compute units.'
   if (tier === 'pro' || tier === 'pro_plus') {
     return 'Your plan can use faster GPUs, when Google has them, and spends compute units while a GPU is assigned. NAM-BOT cannot read your unit balance.'
   }
@@ -296,7 +318,7 @@ export function getUnitRateHint(options: ColabGpuOption[], preferredGpu: string,
   }
   const eligible = options.filter(option => option.eligible && option.id !== 'auto')
   const ids = colabGpuOrder(eligible.map(option => option.id), preferredGpu)
-  const rate = (option: ColabGpuOption): string => option.computeUnitsPerHour === null
+  const rate = (option: ColabGpuOption): string => option.computeUnitsPerHour === null || !Number.isFinite(option.computeUnitsPerHour) || option.computeUnitsPerHour < 0
     ? `${option.label}: rate unknown`
     : `${option.label}: ~${formatUnitsPerHour(option.computeUnitsPerHour)} compute units/hour`
   const current = options.find(option => option.label === currentGpu)
@@ -307,4 +329,28 @@ export function getUnitRateHint(options: ColabGpuOption[], preferredGpu: string,
     return prediction && current?.id !== ids[0] ? `${active}. New session: ${prediction}` : active
   }
   return prediction || (options.length ? 'No eligible GPU for this selection.' : null)
+}
+
+export function pendingLimitNotice(settings: ColabSettings, auth: ColabAuthState): string | null {
+  if (settings.maxSimultaneousJobs !== 2 || effectiveColabLimit(settings, auth) === 2) return null
+  if (auth.status !== 'signed-in' || !settings.parallelSignedInAt || settings.parallelSignedInAt !== auth.account.signedInAt) {
+    return 'Saved: 2 for a previous sign-in. This sign-in is limited to 1 until you opt in again.'
+  }
+  if (!settings.enabled) return 'Saved: 2. Colab training is off.'
+  return 'Saved: 2. Limited to 1 until Google confirms Pro or Pro+ and your email. Then 2 applies automatically and can double compute unit usage.'
+}
+
+/** Current spend counts assigned GPUs even while a reduced limit drains. */
+export function queueUsageNotice(settings: ColabSettings, auth: ColabAuthState, status: ColabSessionStatus, options: ColabGpuOption[]): string {
+  if (auth.status !== 'signed-in' || auth.account.tier === 'free') return ''
+  const gpus = assignedGpus(status)
+  const limit = effectiveColabLimit(settings, auth)
+  const current = gpus.length ? `${combinedRate(options, gpus)}.` : ''
+  if (auth.account.tier === 'unknown') {
+    return ['Plan unverified. Paid compute units may apply.', pendingLimitNotice(settings, auth), current].filter(Boolean).join(' ')
+  }
+  if (gpus.length >= limit) return current
+  const forecast = getUnitRateHint(options, settings.preferredGpu, auth.account.tier) ?? 'Hourly rate unknown'
+  const label = gpus.length ? 'Possible additional GPU' : limit === 2 ? 'Up to 2 GPUs, each' : 'New GPU'
+  return [current, `${label}: ${forecast}`].filter(Boolean).join(' ')
 }

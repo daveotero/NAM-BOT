@@ -72,7 +72,6 @@ describe('preload colab bridge', () => {
     ['signOut', (colab: ColabBridge): Promise<unknown> => colab.signOut()],
     ['getStatus', (colab: ColabBridge): Promise<unknown> => colab.getStatus()],
     ['listGpuOptions', (colab: ColabBridge): Promise<unknown> => colab.listGpuOptions()],
-    ['releaseRuntime', (colab: ColabBridge): Promise<unknown> => colab.releaseRuntime()],
     ['getSettings', (colab: ColabBridge): Promise<unknown> => colab.getSettings()]
   ]
 
@@ -86,6 +85,12 @@ describe('preload colab bridge', () => {
     await expect(call(getColab())).resolves.toBe(reply)
 
     expect(ipcRenderer.invoke).toHaveBeenCalledExactlyOnceWith(`colab:${method}`)
+  })
+
+  it('releases only the selected Colab runtime', async () => {
+    vi.mocked(ipcRenderer.invoke).mockResolvedValue(undefined)
+    await getColab().releaseRuntime('runtime-2')
+    expect(ipcRenderer.invoke).toHaveBeenCalledExactlyOnceWith('colab:releaseRuntime', 'runtime-2')
   })
 
   it('saveSettings invokes colab:saveSettings with the settings and resolves with what was stored', async () => {

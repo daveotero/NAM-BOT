@@ -6,6 +6,7 @@ import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { A1_STANDARD_PRESET_ID, A2_HEAVY_12_PRESET_ID, DEFAULT_PRESET_ID, createTrainingPreset, defaultJobSpec, getBuiltInPreset, normalizeTrainingPreset, type JobRuntimeState } from '../../src/shared/training'
 import { CONVERGENCE_LEVELS } from '../../src/shared/convergence'
+import { COLAB_RESOURCES_URL } from '../../src/shared/colab-links'
 
 let app: ElectronApplication
 let page: Page
@@ -1027,6 +1028,107 @@ test('branded training reports save real PNG and offline HTML from Jobs without 
   expect(errors).toEqual([])
 })
 
+test('job audio drops use disk paths, protect the default signal and edit only this draft', async ({}, info) => {
+  await chooseMenu('File', 'New Job')
+  const input = page.locator('#input-audio-path')
+  const output = page.locator('#output-audio-path')
+  const save = page.locator('.workspace-toolbar').getByRole('button', { name: 'Save Job', exact: true })
+  const capture = join(dataPath, 'Office Heavy 12 – reamped.WAV')
+  const dry = join(dataPath, 'Dry signal.wav')
+  const unsupported = join(dataPath, 'readme.txt')
+  const wav = Buffer.from('524946462600000057415645666d7420100000000100010080bb0000007701000200100064617461020000000000', 'hex')
+  await Promise.all([writeFile(capture, wav), writeFile(dry, wav), writeFile(unsupported, 'notes')])
+  // Keep real disk-backed File objects all the way through Electron's isolated preload.
+  await page.evaluate(() => {
+    const source = document.createElement('input')
+    source.id = 'drop-source'
+    source.type = 'file'
+    source.multiple = true
+    source.hidden = true
+    document.body.append(source)
+  })
+  const drag = async (selector: string, paths: string[], type = 'drop'): Promise<void> => {
+    await page.locator('#drop-source').setInputFiles(paths)
+    await page.locator(selector).evaluate((target, eventType) => {
+      const dataTransfer = new DataTransfer()
+      for (const file of Array.from(document.querySelector<HTMLInputElement>('#drop-source')?.files ?? [])) {
+        dataTransfer.items.add(file)
+      }
+      const event = new DragEvent(eventType, { dataTransfer, bubbles: true, cancelable: true })
+      target.dispatchEvent(event)
+      if (!event.defaultPrevented) throw new Error(`Unhandled ${eventType}`)
+    }, type)
+  }
+  await page.locator('#job-name').fill('Keep this name')
+  await expect(input).toBeDisabled()
+  await expect(input).toHaveValue('v3_0_0.wav')
+  await drag('#input-audio-path', [dry])
+  await expect(input).toHaveValue('v3_0_0.wav')
+  await drag('#job-name', [capture])
+  await expect(save).toBeDisabled()
+  await drag('#output-audio-path', [capture], 'dragover')
+  await expect(page.locator('.file-picker-dragging')).toBeVisible()
+  for (const [width, height, zoom] of [[1400, 950, 1], [1000, 700, 1], [1000, 700, 1.5]]) {
+    await colabSize(width, height, zoom)
+    await output.evaluate(el => el.scrollIntoView({ block: 'center' }))
+    await captureRenderer(info, `audio-drop-${width}-${zoom}.png`)
+  }
+  await drag('#output-audio-path', [capture])
+  await expect(page.locator('.file-picker-dragging')).toHaveCount(0)
+  await expect(output).toHaveValue(capture)
+  await expect(page.locator('#job-name')).toHaveValue('Keep this name')
+  await expect(page.locator('#output-root-dir')).toHaveValue(dataPath.replaceAll('\\', '/'))
+  await expect(save).toBeEnabled()
+  await drag('#output-audio-path', [dry, capture])
+  await expect(page.getByRole('alert')).toHaveText('Drop one audio file at a time.')
+  await drag('#output-audio-path', [unsupported])
+  await expect(page.getByRole('alert')).toContainText('WAV')
+  await captureRenderer(info, 'audio-error-zoom.png')
+  await output.evaluate(target => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File([''], 'no-disk-path.wav'))
+    target.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }))
+  })
+  await expect(page.getByRole('alert')).toContainText('Use Browse')
+  await expect(output).toHaveValue(capture)
+  await colabSize(1400, 950, 1)
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+  }, dry)
+  await page.locator('#output-audio-path + button').press('Enter')
+  await expect(output).toHaveValue(dry)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  // Exercise Chromium's file-drop path and hit testing, without touching the desktop pointer.
+  await output.scrollIntoViewIfNeeded()
+  const bounds = await output.boundingBox()
+  if (!bounds) throw new Error('Missing output field')
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
+      await cdp.send('Input.dispatchDragEvent', {
+        type, x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2,
+        data: { files: [capture], items: [], dragOperationsMask: 1 }
+      })
+    }
+  } finally {
+    await cdp.detach()
+  }
+  await expect(output).toHaveValue(capture)
+  await page.getByRole('group', { name: 'Input audio source' }).getByText('Custom').click()
+  await expect(save).toBeDisabled()
+  await drag('#input-audio-path', [dry])
+  await expect(input).toHaveValue(dry)
+  await expect(save).toBeEnabled()
+  await captureRenderer(info, 'audio-dropped.png')
+  expect(await page.evaluate(() => window.namBot.jobs.listDrafts())).toEqual([])
+  await save.click()
+  await expect(page.locator('.draft-card')).toHaveCount(1)
+  expect(await page.evaluate(() => window.namBot.jobs.listDrafts())).toEqual([expect.objectContaining({
+    name: 'Keep this name', inputAudioIsDefault: false, inputAudioPath: dry, outputAudioPath: capture
+  })])
+  expect(errors).toEqual([])
+})
+
 test('job properties align inputs, preview filenames, and preserve edits through save', async ({}, info) => {
   await chooseMenu('File', 'New Job')
   const sections = page.getByRole('navigation', { name: 'Job editor sections' })
@@ -1373,6 +1475,13 @@ test('Diagnostics and Setup Guide share section navigation and command styling',
   await expect(page.locator('#guide-colab-heading')).toBeFocused()
   // No Google sign-in exists in the test profile, and the guide says so instead of failing.
   await expect(page.locator('section[aria-labelledby="guide-colab-heading"]')).toContainText('You are not signed in to Google yet.')
+  const resources = page.getByRole('link', { name: 'Check in Colab', exact: true })
+  await expect(resources).toHaveAttribute('href', COLAB_RESOURCES_URL)
+  await expect(resources).toHaveAttribute('rel', 'noopener noreferrer')
+  await expect(resources).toHaveAttribute('target', '_blank')
+  await expect(resources.locator('..')).toContainText('Runtime → View resources. Use the same Google account')
+  await resources.scrollIntoViewIfNeeded()
+  await captureRenderer(info, 'guide-paid-link.png')
   await guideNav.getByRole('button', { name: 'New environment', exact: true }).click()
   await waitForPropertyScroll()
   await expect(page.locator('#guide-new-heading')).toBeFocused()
@@ -1388,6 +1497,31 @@ test('Diagnostics and Setup Guide share section navigation and command styling',
   await waitForPropertyScroll()
   await expect(page.locator('#guide-links-heading')).toBeFocused()
   await expect(guideNav.getByRole('button', { name: 'Links', exact: true })).toHaveAttribute('aria-current', 'location')
+  expect(errors).toEqual([])
+})
+
+test('Setup Guide reading roles match across all sections and hardware paths', async ({}, info) => {
+  await chooseMenu('Help', 'Setup Guide')
+  const nav = page.getByRole('navigation', { name: 'Setup guide sections' })
+  for (const hardware of ['Intel Mac', 'Apple Silicon', 'AMD ROCm', 'NVIDIA CUDA', 'Standard / CPU']) {
+    const choice = page.getByRole('button', { name: hardware })
+    await choice.click()
+    await expect(choice).toHaveAttribute('aria-pressed', 'true')
+    const roles = await page.locator('.guide-content > p, .guide-content li').evaluateAll(elements =>
+      [...new Set(elements.map(el => {
+        const style = getComputedStyle(el)
+        return [style.fontSize, style.lineHeight, style.color].join(' ')
+      }))])
+    expect(roles).toEqual(['14px 21px rgb(244, 244, 245)'])
+  }
+  for (const [width, height, zoom] of [[1400, 950, 1], [1000, 700, 1], [1000, 700, 1.5]]) {
+    await colabSize(width, height, zoom)
+    for (const name of ['Existing setup', 'New environment', 'Google Colab', 'Links']) {
+      await nav.getByRole('button', { name, exact: true }).click()
+      await captureRenderer(info, `${name.replace(' ', '-')}-${width}-${zoom}.png`)
+      expect(await page.locator('.property-workspace').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    }
+  }
   expect(errors).toEqual([])
 })
 
@@ -1490,6 +1624,43 @@ test('Colab GPU options recover after offline startup, Retry and reconnect', asy
   await expect(page.getByText('Automatic needs an eligible', { exact: false })).toHaveCount(0)
 })
 
+async function checkComputeHelp(info: TestInfo, stem: string): Promise<void> {
+  const expected = 'https://colab.research.google.com/notebooks/welcome.ipynb'
+  const trigger = page.getByRole('button', { name: 'About compute unit balance', exact: true })
+  const help = page.locator('.colab-compute-help:popover-open')
+  const link = help.getByRole('link', { name: 'Check in Colab' })
+  // Verify the actual main-process allowlist and browser handoff without launching a browser.
+  await app.evaluate(({ shell }) => {
+    delete process.env.NAM_BOT_TEST_LINK
+    shell.openExternal = async (url: string): Promise<void> => { process.env.NAM_BOT_TEST_LINK = url }
+  })
+  await trigger.click()
+  await expect(help).toBeVisible()
+  await expect(help).toContainText('Runtime → View resources. Use the same Google account as NAM-BOT.')
+  await expect(link).toHaveAttribute('href', expected)
+  await expect(link).toHaveAttribute('target', '_blank')
+  await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  await page.keyboard.press('Tab')
+  await expect(link).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect.poll(() => app.evaluate(() => process.env.NAM_BOT_TEST_LINK)).toBe(expected)
+  await page.keyboard.press('Escape')
+  await expect(help).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+  for (const [width, height, zoom] of [[1400, 950, 1], [1000, 700, 1], [1000, 700, 1.5]]) {
+    await colabSize(width, height, zoom)
+    await trigger.evaluate(el => el.scrollIntoView({ block: 'center' }))
+    await waitForPropertyScroll()
+    await trigger.press('Enter')
+    await expect(help).toBeInViewport({ ratio: 0.99 })
+    await captureRenderer(info, `${stem}-help-${width}-${zoom}.png`)
+    await page.keyboard.press('Escape')
+    await expect(help).toHaveCount(0)
+    await expect(page.locator('.queue-card-details')).toHaveCount(0)
+  }
+  await colabSize(1400, 950, 1)
+}
+
 test('Colab settings synchronize with the live queue location and leave editors untouched', async ({}, info) => {
   await mockColabAccount()
   await colabSize(1400, 950, 1)
@@ -1535,14 +1706,15 @@ test('Colab settings synchronize with the live queue location and leave editors 
   await expect(page.locator('.status-default')).toContainText('Training location: Google Colab')
   await expect.poll(() => page.evaluate(() => window.namBot.colab.getSettings())).toMatchObject({ trainingLocation: 'colab' })
   const help = page.getByRole('button', { name: 'About compute unit balance' })
-  await help.press('Enter')
-  await expect(page.locator('#colab-balance-help')).toBeVisible()
+  await checkComputeHelp(info, 'settings')
   await captureRenderer(info, 'settings-pro.png')
   await captureLocationSizes(info, 'Training location', 'settings-pro')
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('colab:auth-state', {
     status: 'signed-in', account: { email: 'studio@example.test', tier: 'free', signedInAt: '' }
   }))
   await expect(page.locator('#colab-keep-warm')).toBeDisabled()
+  await expect(page.locator('#colab-job-limit')).toBeDisabled()
+  await expect(page.locator('#colab-job-limit')).toHaveValue('1')
   await expect(help).toHaveCount(0)
   await page.locator('#settings-colab-heading').scrollIntoViewIfNeeded()
   await captureRenderer(info, 'settings-free.png')
@@ -1627,6 +1799,73 @@ test('Colab status picker preserves open edits and drafts across live changes', 
   expect(errors).toEqual([])
 })
 
+test('Colab saved limit stays visible offline, reconnects and allows immediate downgrade', async ({}, info) => {
+  await mockColabAccount()
+  await colabSize(1400, 950, 1)
+  await page.getByText('Set up Colab').click()
+  await page.getByRole('button', { name: 'Sign in with Google', exact: true }).click()
+  const limit = page.locator('#colab-job-limit')
+  const hint = page.locator('#colab-limit-hint')
+  await expect(limit).toBeEnabled()
+  await limit.selectOption('2')
+  await expect.poll(() => page.evaluate(() => window.namBot.colab.getSettings())).toMatchObject({ maxSimultaneousJobs: 2 })
+  const auth = await page.evaluate(() => window.namBot.colab.getAuthState())
+  if (auth.status !== 'signed-in') throw new Error('Expected the simulated paid sign-in')
+  const offline = async (): Promise<void> => {
+    await app.evaluate(({ BrowserWindow, ipcMain }, account) => {
+      ipcMain.removeHandler('colab:listGpuOptions')
+      ipcMain.handle('colab:listGpuOptions', () => { throw new Error('Offline') })
+      BrowserWindow.getAllWindows()[0].webContents.send('colab:auth-state', { status: 'signed-in', account: { ...account, tier: 'unknown' } })
+    }, auth.account)
+    await expect(page.getByText('Plan unknown', { exact: true })).toBeVisible()
+    await expect(limit).toHaveValue('2')
+    await expect(limit).toBeEnabled()
+    await expect(hint).toContainText('Saved: 2. Limited to 1')
+    await expect(hint).toContainText('automatically')
+    await expect(page.getByText('Could not list GPUs:', { exact: false })).toBeVisible()
+  }
+  const reconnect = async (): Promise<void> => {
+    await app.evaluate(({ BrowserWindow, ipcMain }, paid) => {
+      ipcMain.removeHandler('colab:listGpuOptions')
+      let sent = false
+      ipcMain.handle('colab:listGpuOptions', () => {
+        if (!sent) BrowserWindow.getAllWindows()[0].webContents.send('colab:auth-state', paid)
+        sent = true
+        return [{ id: 'L4', label: 'L4', eligible: true, computeUnitsPerHour: 2.73 }]
+      })
+    }, auth)
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await expect(hint).not.toContainText('Limited to 1')
+    await expect(page.locator('.colab-rate')).toContainText('2.73')
+  }
+  await offline()
+  for (const [width, height, zoom] of [[1400, 950, 1], [1000, 700, 1], [1000, 700, 1.5]]) {
+    await colabSize(width, height, zoom)
+    await limit.evaluate(el => el.scrollIntoView({ block: 'center' }))
+    await waitForPropertyScroll()
+    await captureRenderer(info, `saved-limit-${width}-${zoom}.png`)
+  }
+  await reconnect()
+  await expect(limit).toHaveValue('2')
+  await expect(hint).toContainText('double compute unit usage')
+  await offline()
+  await limit.selectOption('1')
+  await expect(limit).toBeDisabled()
+  await expect.poll(() => page.evaluate(() => window.namBot.colab.getSettings())).toMatchObject({ maxSimultaneousJobs: 1 })
+  await reconnect()
+  await expect(limit).toHaveValue('1')
+  await expect(limit).toBeEnabled()
+  await limit.selectOption('2')
+  await expect.poll(() => page.evaluate(() => window.namBot.colab.getSettings())).toMatchObject({ maxSimultaneousJobs: 2 })
+  await page.getByRole('button', { name: 'Sign Out', exact: true }).click()
+  await page.getByRole('button', { name: 'Sign in with Google', exact: true }).click()
+  await expect(hint).toContainText('previous sign-in')
+  await expect(limit).toBeEnabled()
+  await page.getByRole('button', { name: 'Enable 2 for this sign-in (experimental)' }).click()
+  await expect(hint).not.toContainText('previous sign-in')
+  await expect(limit).toHaveValue('2')
+})
+
 test('Colab Both individual confirmation and disconnected queue protection', async ({}, info) => {
   await mockColabAccount()
   await colabSize(1400, 950, 1)
@@ -1654,11 +1893,38 @@ test('Colab Both individual confirmation and disconnected queue protection', asy
   await captureRenderer(info, 'both-editor-zoom.png')
   await page.locator('.workspace-toolbar').getByRole('button', { name: 'Save Job', exact: true }).click()
   const queue = page.locator('.draft-card').getByRole('button', { name: 'Queue', exact: true })
+  const dialog = page.getByRole('alertdialog')
+  for (const [gpu, expected] of [['T4', '~4.05 compute units/hour total'], ['L4', '~5.46 compute units/hour total'], ['A100', 'combined rate unknown']]) {
+    await app.evaluate(({ BrowserWindow }, second) => {
+      const sessions = ['L4', second].map((model, index) => ({
+        jobId: `live-${index}`, phase: 'training', runtime: { id: `gpu-${index}`, gpu: model, startedAt: new Date().toISOString() },
+        message: '', guidance: null, nextRetryAt: null, attempt: 1, reconnectCount: 0, warmUntil: null, updatedAt: new Date().toISOString()
+      }))
+      BrowserWindow.getAllWindows()[0].webContents.send('colab:status', { ...sessions[0], sessions })
+    }, gpu)
+    await expect(page.locator('.colab-session-panel')).toHaveCount(2)
+    await expect(page.locator('.colab-session-panel').last()).toContainText(`${gpu} GPU`)
+    await queue.click()
+    await expect(dialog).toContainText(`In use: L4 + ${gpu}: ${expected}`)
+    await expect(dialog).not.toContainText('additional GPU')
+    await captureRenderer(info, `both-cost-L4-${gpu}.png`)
+    await dialog.getByText('Cancel').click()
+  }
+  await app.evaluate(({ BrowserWindow }) => {
+    const web = BrowserWindow.getAllWindows()[0].webContents
+    web.send('colab:status', { phase: 'idle', jobId: null, runtime: null, message: '', guidance: null, nextRetryAt: null,
+      attempt: 0, reconnectCount: 0, warmUntil: null, updatedAt: new Date().toISOString() })
+    web.send('colab:auth-state', { status: 'signed-in', account: { email: 'studio@example.test', tier: 'unknown', signedInAt: 'current' } })
+  })
+  await expect(page.locator('.colab-session-panel')).toHaveCount(0)
+  await queue.click()
+  await expect(dialog).toContainText('Plan unverified')
+  await expect(dialog).not.toContainText(/free/i)
+  await dialog.getByText('Cancel').click()
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('colab:auth-state', {
     status: 'signed-in', account: { email: 'studio@example.test', tier: 'free', signedInAt: '2026-01-01T00:00:00Z' }
   }))
   await queue.click()
-  const dialog = page.getByRole('alertdialog')
   await expect(dialog).toContainText('Free GPUs may be unavailable or stop without warning')
   await expect(dialog).toContainText('prioritizes people working in Colab notebooks')
   await expect(dialog).toContainText('uploads audio to Google and may use paid compute units')
@@ -1714,6 +1980,157 @@ test('Colab queue consent leaves paused work untouched on cancel and synchronize
   await page.reload()
   await expect(trigger).toContainText('Training location: Both')
   expect(await page.evaluate(() => window.namBot.jobs.listQueue())).toEqual(after)
+  expect(errors).toEqual([])
+})
+
+test('Colab preparation and training cards stay compact on Jobs and Dashboard', async ({}, info) => {
+  const now = new Date(Date.now() - 715_000).toISOString()
+  const local: JobRuntimeState = {
+    jobId: 'local', jobName: 'Office Heavy 12', status: 'running', pid: null, trainingTarget: 'local',
+    frozenJob: { ...defaultJobSpec, id: 'local', createdAt: now, updatedAt: now,
+      stopping: { mode: 'convergence', level: 'balanced', maxEpochs: 2000 } },
+    frozenPreset: getBuiltInPreset(A2_HEAVY_12_PRESET_ID), currentEpoch: 106, plannedEpochs: 2000, startedAt: now, userMessages: [],
+    checkpointSummary: { checkpointCount: 1, bestValidationEsr: 0.0237 },
+    deviceSummary: { acceleratorUsed: 'gpu', deviceName: 'NVIDIA GeForce RTX 4070' }
+  }
+  const remote = page.locator('.queue-card').filter({ hasText: 'Office Heavy 12 (Copy)' })
+  for (const view of ['Jobs', 'Dashboard']) {
+    await chooseMenu('Navigate', view)
+    for (const phase of ['preparing', 'training'] as const) {
+      const training = phase === 'training'
+      const cloud: JobRuntimeState = {
+        ...local, jobId: 'remote', jobName: 'Office Heavy 12 (Copy)', trainingTarget: 'colab', deviceSummary: undefined,
+        status: training ? 'running' : 'preparing', currentEpoch: training ? 168 : undefined,
+        terminalProgress: training ? { currentEpoch: 168, currentBatch: 60, totalBatches: 66 } : undefined,
+        checkpointSummary: training ? { checkpointCount: 1, bestValidationEsr: 0.0204 } : undefined,
+        frozenJob: { ...local.frozenJob, id: 'remote', trainingTarget: 'colab' },
+        colab: { gpu: 'A100', phase, waitingForGpu: false, nextRetryAt: null, attempt: 1, reconnectCount: 0, restartCount: 0,
+          message: training ? 'Training on the Colab A100 GPU.' : 'Installing Neural Amp Modeler on the Colab GPU.',
+          guidance: { severity: 'info', code: 'units-unknown', title: 'Compute units are not shown here', body: 'Old rate note' } }
+      }
+      await app.evaluate(({ BrowserWindow, ipcMain }, runs) => {
+        ipcMain.removeHandler('jobs:listQueue')
+        ipcMain.handle('jobs:listQueue', () => runs)
+        BrowserWindow.getAllWindows()[0].webContents.send('queue:updated', runs)
+      }, [cloud, local])
+      await expect(remote.locator('.colab-phase')).toHaveText(training ? 'Training' : 'Preparing')
+      await expect(remote.locator('.colab-guidance')).toHaveCount(0)
+      await expect(remote.locator('.colab-status-message')).toHaveCount(training ? 0 : 1)
+      if (!training) await expect(remote).toContainText('Installing Neural Amp Modeler')
+      expect((await remote.innerText()).match(/A100/g)).toHaveLength(1)
+      await expect(page.locator('.queue-card')).toHaveCount(2)
+      for (const [width, height, zoom] of [[1400, 950, 1], [1000, 700, 1], [1000, 700, 1.5]]) {
+        await colabSize(width, height, zoom)
+        await remote.evaluate(el => el.scrollIntoView({ block: 'nearest' }))
+        await captureRenderer(info, `${view}-${phase}-${width}-${zoom}.png`)
+        expect(await remote.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+      }
+      await colabSize(1400, 950, 1)
+      if (training) await checkComputeHelp(info, view)
+    }
+  }
+  expect(errors).toEqual([])
+})
+
+test('Colab parallel jobs show separate live GPUs, control targets and paid usage', async ({}, info) => {
+  await mockColabAccount()
+  await colabSize(1400, 950, 1)
+  await page.getByText('Set up Colab').click()
+  await page.getByRole('button', { name: 'Sign in with Google', exact: true }).click()
+  const limit = page.locator('#colab-job-limit')
+  await expect(limit).toBeEnabled()
+  await expect(limit).toHaveValue('1')
+  await expect(page.locator('#colab-limit-hint')).toContainText('double compute unit usage')
+  await page.locator('#training-location').getByText('Both').click()
+  await expect(page.locator('.status-default')).toContainText('Training location: Both')
+  await limit.selectOption('2')
+  await expect.poll(() => page.evaluate(() => window.namBot.colab.getSettings())).toMatchObject({
+    maxSimultaneousJobs: 2, trainingLocation: 'both'
+  })
+  const now = new Date(Date.now() - 600_000).toISOString()
+  const runs: JobRuntimeState[] = ['Cabinet', 'Crunch', 'Lead'].map((jobName, index): JobRuntimeState => {
+    const trainingTarget = index === 0 ? 'local' : 'colab'
+    return {
+      jobName, jobId: jobName, status: 'running', pid: null, trainingTarget, currentEpoch: 60 + index * 20,
+      frozenJob: { ...defaultJobSpec, id: jobName, trainingTarget, createdAt: now, updatedAt: now },
+      frozenPreset: getBuiltInPreset(DEFAULT_PRESET_ID), plannedEpochs: 200, startedAt: now, userMessages: [],
+      checkpointSummary: { checkpointCount: 1, bestValidationEsr: 0.012 + index * 0.01 },
+      deviceSummary: index ? undefined : { acceleratorUsed: 'gpu', deviceName: 'NVIDIA RTX 4090' },
+      colab: index ? { gpu: 'stale', phase: 'training', waitingForGpu: false, message: null, nextRetryAt: null,
+        attempt: 1, guidance: null, reconnectCount: 0, restartCount: 0 } : undefined
+    }
+  })
+  const sessions = ['L4', 'T4'].map((gpu, i) => ({
+    jobId: runs[i + 1].jobId, phase: 'training', runtime: { id: `mock-${gpu}`, gpu, startedAt: now },
+    message: '', guidance: null, nextRetryAt: null, attempt: 1, reconnectCount: 0, warmUntil: null, updatedAt: now
+  }))
+  await app.evaluate(({ BrowserWindow, ipcMain }, data) => {
+    ipcMain.removeHandler('jobs:listQueue')
+    ipcMain.handle('jobs:listQueue', () => data.runs)
+    const web = BrowserWindow.getAllWindows()[0].webContents
+    web.send('queue:updated', data.runs)
+    web.send('colab:status', { ...data.sessions[0], sessions: data.sessions })
+  }, { runs, sessions })
+  await expect(page.locator('.colab-rate')).toContainText('L4 + T4: ~4.05 compute units/hour total')
+  const sizes = [[1400, 950, 1], [1000, 700, 1], [1000, 700, 1.5]]
+  for (const view of ['Settings', 'Jobs', 'Dashboard']) {
+    if (view !== 'Settings') await chooseMenu('Navigate', view)
+    const cards = page.locator('.queue-card')
+    if (view !== 'Settings') {
+      await expect(cards).toHaveCount(3)
+      for (const session of sessions) {
+        const card = cards.filter({ hasText: session.jobId })
+        await expect(card).toContainText(`Google Colab ${session.runtime.gpu}`)
+        await expect(card).not.toContainText('stale')
+        await expect(card.getByRole('button', { name: /Stop/ }).first()).toBeEnabled()
+      }
+      await expect(page.locator('.colab-session-panel')).toHaveCount(0)
+    }
+    for (const [width, height, zoom] of sizes) {
+      await colabSize(width, height, zoom)
+      await expect(page.locator('.status-location')).toHaveText(['Local · NVIDIA RTX 4090', 'Colab L4', 'Colab T4'])
+      if (view === 'Settings') {
+        await limit.evaluate(el => el.scrollIntoView({ block: 'center' }))
+        await waitForPropertyScroll()
+      } else {
+        await cards.first().evaluate(el => el.scrollIntoView({ block: 'center' }))
+        expect(await cards.evaluateAll(elements => elements.every(el => el.scrollWidth <= el.clientWidth + 1))).toBe(true)
+      }
+      await captureRenderer(info, `${view}-parallel-${width}-${zoom}.png`)
+      if (view !== 'Settings' && width === 1000) {
+        if (zoom > 1) {
+          await cards.nth(1).evaluate(el => el.scrollIntoView({ block: 'center' }))
+          await captureRenderer(info, `${view}-parallel-middle-${width}-${zoom}.png`)
+        }
+        await cards.last().evaluate(el => el.scrollIntoView({ block: 'end' }))
+        await captureRenderer(info, `${view}-parallel-last-${width}-${zoom}.png`)
+      }
+    }
+    await colabSize(1400, 950, 1)
+    if (view === 'Settings') {
+      await limit.selectOption('1')
+      await expect.poll(() => page.evaluate(() => window.namBot.colab.getSettings())).toMatchObject({ maxSimultaneousJobs: 1 })
+      await expect(page.locator('.status-run')).toHaveCount(3)
+    }
+  }
+  await app.evaluate(({ BrowserWindow, ipcMain }, data) => {
+    const web = BrowserWindow.getAllWindows()[0].webContents
+    const active = data.sessions[0]
+    const idle = { ...data.sessions[1], jobId: null, phase: 'keeping-warm' }
+    web.send('queue:updated', data.runs.slice(0, 2))
+    web.send('colab:status', { ...active, sessions: [active, idle] })
+    ipcMain.removeHandler('colab:releaseRuntime')
+    ipcMain.handle('colab:releaseRuntime', (_event, id) => {
+      if (id !== idle.runtime.id) throw new Error('Wrong GPU selected')
+      web.send('colab:status', active)
+    })
+    ipcMain.removeHandler('colab:getStatus')
+    ipcMain.handle('colab:getStatus', () => active)
+  }, { runs, sessions })
+  await expect(page.locator('.colab-session-panel')).toContainText('T4 GPU')
+  await page.getByRole('button', { name: 'Release Now' }).click()
+  await expect(page.locator('.colab-session-panel')).toHaveCount(0)
+  await expect(page.locator('.status-location')).toHaveText(['Local · NVIDIA RTX 4090', 'Colab L4'])
   expect(errors).toEqual([])
 })
 

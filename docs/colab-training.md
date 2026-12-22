@@ -25,7 +25,7 @@ Signing in makes Colab available. It leaves **Training location** unchanged. If 
 
 NAM-BOT asks for Colab access ("Read, write, and delete your Colab resources") and for your account's identity and email address (the `openid` and `email` scopes), which it uses to show who is signed in. It does not ask for your Drive, Gmail or password. The sign-in is saved encrypted by your operating system (Windows data protection or the macOS Keychain). If your system offers no encryption, it lasts only until you close NAM-BOT.
 
-Finish or stop active Colab training before signing out. **Sign Out** releases any idle GPU and removes the sign-in from this computer. If the release could not be confirmed (for example you were offline), NAM-BOT says so and checks again when you sign back in with that account. You can also remove NAM-BOT's access on your [Google Account's connections page](https://myaccount.google.com/connections).
+Finish or stop active Colab training before signing out. **Sign Out** requests release of any idle GPUs and removes the sign-in from this computer. If the release could not be confirmed (for example you were offline), NAM-BOT says so and checks again when you sign back in with that account. You can also remove NAM-BOT's access on your [Google Account's connections page](https://myaccount.google.com/connections).
 
 If this build says Colab training is not available, it was built without a Google sign-in client.
 
@@ -37,20 +37,37 @@ If this build says Colab training is not available, it was built without a Googl
 | --- | --- | --- |
 | Training location | This computer | Choose **Google Colab** or **Both** for waiting and new jobs. Signing out keeps the selection. Reconnect or choose **This computer** before queuing. |
 | GPU | Automatic (recommended) | NAM-BOT asks for a standard L4 whenever Google lists it as eligible, regardless of plan. If L4 is unavailable, it tries an eligible standard T4. Other GPUs and high-memory variants require an explicit selection. An eligible manual selection also falls back to T4 on capacity. A healthy session is reused. |
-| Keep GPU ready (min) | 10 | **Paid plans only.** After the last Colab job, keeps the GPU this long so the next job starts at once. 0 releases it immediately. Up to 120. Unavailable on free or unknown plans. |
+| Maximum simultaneous Colab jobs | 1 | Confirmed Pro and Pro+ accounts can choose **2 (experimental)** for this sign-in. Each job uses a separate GPU. |
+| Keep GPU ready (min) | 10 | **Paid plans only.** Keep at most one idle GPU ready for the next job, up to 120 minutes. Set to 0 to skip the extended wait. |
 | Wait for a GPU (min) | 0 | How long to keep asking when Google has no GPU for you. 0 waits as long as it takes. |
 | Train on this computer instead | Off | When the wait runs out, or Google has blocked the account, trains the job locally. Needs a maximum wait to turn on, and a working local environment. |
-| Release the GPU when NAM-BOT closes | On | On: closing NAM-BOT gives the GPU back, which stops a job that is training. Off: a job that is training carries on after NAM-BOT closes, which keeps using your Colab allowance. A GPU with nothing training on it, including one being kept ready on a paid plan, is given back when NAM-BOT closes whatever this is set to. |
+| Release Colab GPUs when NAM-BOT closes | On | On quit, NAM-BOT requests cancellation of active jobs and release of their GPUs. With this off, training can continue and spend compute units. NAM-BOT requests release of idle GPUs either way. If you quit offline, check **Runtime → Manage sessions** in Colab. |
 
-On a free plan, or when Google does not report your plan, NAM-BOT gives the GPU back about 30 seconds after the last job. Jobs already queued still run back to back on the same GPU.
+On a free plan, or when Google does not report your plan, NAM-BOT requests GPU release about 30 seconds after the last job. Jobs already queued still run back to back on the same GPU.
 
-On a paid plan, an idle GPU kept ready is expected to spend compute units. Set **Keep GPU ready** to 0 if you would rather not.
+On a paid plan, an idle GPU can still spend compute units. Set **Keep GPU ready** to 0 to limit the idle wait to about 30 seconds.
+
+### Two simultaneous Colab jobs (experimental)
+
+Choosing **2** can double compute unit usage. Settings shows a combined hourly estimate when both rates are available. Google decides whether you can have a second GPU. This option has been tested with simulated sessions only.
+
+NAM-BOT requests another GPU only when a separate job is ready. If Google has no eligible second GPU or limits the number of sessions, the existing GPU keeps working through the queue. Both requests share the same account limits and retry schedule. An explicit account block stops new Colab jobs on both GPUs.
+
+When there is no more work for the extra GPU, NAM-BOT requests its release after about 30 seconds, even on a paid plan. **Release Now** acts only on the idle GPU shown beside it.
+
+You can change the limit mid-queue. Lowering it leaves assigned jobs running. A new sign-in requires a new opt-in. Free and unverified plans, and accounts without a confirmed email, stay at one.
+
+If you saved **2** and the plan check fails at startup, Settings shows **2 (saved, inactive)**. You can select **1** even offline. Otherwise, **2** takes effect automatically once Google confirms the paid plan and email for the same sign-in. NAM-BOT checks again on reconnect, when you retry the GPU list and before training with an unverified plan.
 
 If the GPU list fails to load or Google offers no eligible GPUs, choose **Retry** to check again. Settings also refreshes the list when you reconnect. **Automatic** is unavailable unless Google offers an eligible standard L4 or T4. Check the rate before selecting a GPU. Changing the preference during a capacity wait affects the next request. NAM-BOT checks eligibility again after the wait and keeps using a healthy GPU already assigned.
 
 If giving a GPU back fails, for example because the connection dropped at that moment, the status says so and NAM-BOT tries again by itself: after 1 minute, then 2, then every 5, and again the next time it starts.
 
 Google can finish assigning a GPU after you cancel a request. NAM-BOT saves the runtime ID locally before asking for a GPU and checks for that specific runtime after cancellation or restart. While the outcome is unknown, it blocks new GPU requests. If you see **Colab GPU release is unconfirmed**, keep NAM-BOT open and signed in to the original account. Check **Runtime > Manage sessions** in Colab for a GPU that may still be using compute units. Cleanup cannot run while NAM-BOT is closed.
+
+If a release can’t be confirmed, NAM-BOT remembers it through restart and checks again before requesting another GPU. If you switch accounts, a warning stays visible. Return to the original account to finish cleanup. NAM-BOT leaves the other account’s sessions alone. A temporary lookup failure during recovery also keeps the original assignment: **Resume Queue** keeps checking for the trainer until Google confirms its state.
+
+If you stop a job offline, its trainer may still be running. NAM-BOT withholds that GPU from the queue and retries release when it can reach Google. If your sign-in expires during recovery, the job stays queued for reconnection. Sign in again with the original account. An unverified trainer can keep spending compute units while you are signed out. Check **Runtime → Manage sessions** in Colab if you need to stop it immediately.
 
 If Google never returned an operation ID, the record expired, or a completed request produced no visible GPU, NAM-BOT checks for the exact runtime repeatedly. After at least 15 minutes of missing results and a successful session listing that also shows no matching GPU, the queue can proceed. NAM-BOT keeps the ID for another 24 hours to catch and release a late allocation. An operation still in progress continues to block reassignment. A late refusal still counts toward Google's wait time.
 
@@ -60,15 +77,17 @@ If Google never returned an operation ID, the record expired, or a completed req
 2. In the status bar, open **Training location** and choose **Google Colab**. If you need to sign in, use the shortcut here. Your edits stay in place.
 3. Save and queue the job as usual.
 
-To share independent jobs between this computer and one Colab GPU, choose **Both**. Each job trains in one place. NAM-BOT asks for confirmation on each queue action because it may upload the audio to Google and spend compute units. See [how the queue chooses a location](jobs-system.md#how-colab-jobs-take-turns).
+Choose **Both** to train one local job alongside your Colab jobs. Each job trains in one place. NAM-BOT asks for confirmation on each queue action because it may upload the audio to Google and spend compute units. See [how the queue chooses a location](jobs-system.md#how-colab-jobs-take-turns).
 
-Before the first **Google Colab** or **Both** job on a free or unknown plan, NAM-BOT explains that free GPUs may be unavailable, runs can stop without warning and Google gives priority to people working in Colab notebooks. For **Both**, this appears in the same confirmation as the upload and compute unit warning.
+On a confirmed free plan, NAM-BOT explains the limits of free GPUs before your first Colab job. When the plan is unknown, the confirmation warns that paid compute units may apply. **Both** shows the estimated combined rate of assigned GPUs separately from the possible cost of a new GPU. If any assigned rate is missing, the total is unknown.
 
 On upgrade from per-job locations, the queue starts at **This computer**. Interrupted Colab runs remain attached to Colab. Choosing a cloud option asks permission for waiting local jobs. Cancel leaves the queue and selection unchanged. Presets, training mode, filenames and reports work the same way in both locations.
 
 ## What NAM-BOT does while you wait
 
-The job card shows the current step; the Dashboard shows the Google GPU when no job card does.
+The job card shows the GPU and current step. Setup, retry, and recovery messages appear below that line. The Dashboard shows the Google GPU separately when no job card does.
+
+To check your compute units, select the info button beside the phase in Jobs or Dashboard, then **Check in Colab**. The link opens Google's welcome notebook in your browser. Use the same Google account as NAM-BOT and choose **Runtime → View resources**. Press Escape or click outside the help to dismiss it. On paid plans, the same link appears beside the hourly rate in **Settings > Google Colab**.
 
 | Status | Meaning |
 | --- | --- |
@@ -79,7 +98,7 @@ The job card shows the current step; the Dashboard shows the Google GPU when no 
 | Training | Same progress and ESR graph as local training. |
 | Reconnecting | The connection dropped. NAM-BOT reconnects. |
 | Downloading results | Copying the model and reports to your computer. |
-| GPU ready | Idle, with a countdown and **Release Now**: your set minutes on a paid plan, about 30 seconds otherwise. |
+| GPU ready | The GPU is idle. **Release Now** skips its countdown. On paid plans, **Keep GPU ready** applies to at most one GPU. The extra GPU gets about 30 seconds, as does any GPU when the setting is 0 or the plan is free or unverified. |
 | Releasing the GPU | Giving it back. |
 | Needs attention | Read the guidance card below the status. |
 
@@ -90,7 +109,7 @@ NAM-BOT retries slowly on purpose.
 - After Google refuses, it asks again **15 minutes** later.
 - When Google says requests are coming too fast (a rate limit), the wait doubles each time: 15, 30, then at most **60 minutes**.
 - The wait is remembered if you close and reopen NAM-BOT, so restarting does not skip it. Signing out and in again with the same Google account does not skip it either; a different account starts without it.
-- NAM-BOT also asks for at most three new GPUs in any 15 minutes.
+- NAM-BOT limits new GPU starts to three in 15 minutes per account. A GPU Google assigns after cancellation or a limit change counts even if released immediately. Changing accounts and returning preserves the original account’s wait.
 - With **Wait for a GPU** at 0 it keeps trying. With a limit, the job then trains locally if that option is on, and otherwise fails.
 
 ### Reconnects and restarts
@@ -101,7 +120,7 @@ NAM-BOT retries slowly on purpose.
 
 **Long sessions:** NAM-BOT assumes a session lasts at most 12 hours, and 24 on Colab Pro+, the only plan Google states a longer limit for. It warns 30 minutes before, and gives a new job a fresh GPU when less than 90 minutes remain. Google may end a session sooner.
 
-**If NAM-BOT closes during a job:** with **Release the GPU when NAM-BOT closes** on (the default), quitting cancels the job. After a crash, or with that setting off, NAM-BOT reconnects by itself at the next start if the run is still alive. If Google cannot be reached at that moment, NAM-BOT keeps looking for its GPU and reconnects when it finds the run. If nothing has picked the training up within 5 minutes of finding it, NAM-BOT stops it; removing the waiting job from the queue stops it at once. A job you had already told to stop is stopped before NAM-BOT closes, whatever the setting. If Colab already took the GPU back, the job waits in the queue and **Resume Queue** trains it from the start. Colab takes back a GPU nobody is connected to, so reopen soon. See [restart recovery](jobs-system.md#train-on-google-colab).
+**If NAM-BOT closes during a job:** with **Release Colab GPUs when NAM-BOT closes** on (the default), quitting requests cancellation. After a crash, or with that setting off, NAM-BOT reconnects at the next start to each surviving run. If Google cannot be reached at that moment, NAM-BOT keeps looking for its GPU. Normally, NAM-BOT requests a stop if the queue hasn’t picked up the run within 5 minutes of finding it. A job awaiting sign-in verification is exempt from that timer. Removing the waiting job requests a stop immediately. If Colab already took the GPU back, the job waits in the queue and **Resume Queue** trains it from the start. Colab takes back a GPU nobody is connected to, so reopen soon. See [restart recovery](jobs-system.md#train-on-google-colab).
 
 At startup NAM-BOT checks whether the trainer is still running or has finished. If Colab can’t confirm the trainer’s status, NAM-BOT keeps the saved run and retries the check without releasing the GPU. It downloads completed results. If the GPU is still there but the trainer stopped without a result, the job waits for **Resume Queue**.
 
@@ -109,7 +128,11 @@ Reconnecting to an existing training run does not authorize a fresh upload. If y
 
 ### Canceling a job
 
-Canceling, or **Discard & stop**, ends the training and does not download partial results. Once a validated checkpoint reaches your computer, **Save Snapshot** saves a model and keeps training, and **Save & stop** saves a model and ends training. The GPU is then handled like after any job: kept for your set minutes on a paid plan, released after about 30 seconds otherwise.
+Choose **Stop** on the job’s card in Jobs or Dashboard. **Discard & stop** requests cancellation without downloading partial results. Once a validated checkpoint reaches your computer, **Save Snapshot** saves a model and keeps training, and **Save & stop** saves a model and requests a clean finish.
+
+After a confirmed stop, the next queued job can reuse the GPU. On paid plans, only one idle GPU can stay ready for your set minutes. NAM-BOT requests release of the extra GPU after about 30 seconds unless another job starts on it.
+
+**Force Stop** marks the selected job canceled without waiting for confirmation. If you’re offline or the stop is unconfirmed, the trainer may keep using compute units. NAM-BOT withholds that GPU from reuse and retries release. Check **Runtime → Manage sessions** in Colab with the same Google account.
 
 ## Verified against real Colab
 
@@ -175,7 +198,7 @@ Your Google email address is read at sign-in to show which account is in use, an
 
 Not sent: your other files, your Google Drive, or NAM-BOT's settings and job list. Nothing goes to a NAM-BOT server; your computer talks to Google directly.
 
-Releasing the GPU deletes the Colab machine and the files on it. While a GPU is kept ready, or while a job trains on after NAM-BOT closed (**Release the GPU when NAM-BOT closes** off), files stay on that machine until it is released or Google reclaims it. Google's handling of data on Colab is covered by the [Colab terms](https://research.google.com/colaboratory/tos_v6.html) and [Google's privacy policy](https://policies.google.com/privacy).
+Releasing the GPU deletes the Colab machine and the files on it. While a GPU is kept ready, or while a job trains on after NAM-BOT closed (**Release Colab GPUs when NAM-BOT closes** off), files stay on that machine until it is released or Google reclaims it. Google's handling of data on Colab is covered by the [Colab terms](https://research.google.com/colaboratory/tos_v6.html) and [Google's privacy policy](https://policies.google.com/privacy).
 
 ## Troubleshooting
 
@@ -192,7 +215,7 @@ NAM-BOT shows a card with advice when something needs explaining.
 | Sign in again (`reauth-required`) | The saved sign-in expired or was removed. | Choose **Sign In Again**. |
 | Offline (`network-offline`) | NAM-BOT cannot reach Google. | Restore the connection soon, or the GPU may be reclaimed. |
 | Free account tips (`free-tier-tips`) | General advice for free accounts. | No action needed. |
-| Units unknown (`units-unknown`) | NAM-BOT cannot read your compute-unit balance. | Check it in Colab or your Google account. |
+| Units unknown (`units-unknown`) | NAM-BOT cannot read your compute-unit balance. | Open the info button and choose **Check in Colab**, then **Runtime → View resources**. |
 
 ### When Google refuses a GPU for a specific reason
 
@@ -209,6 +232,6 @@ Other problems:
 | **Google Colab** is greyed out | Open **Training location** in the status bar and sign in or restore Colab training. |
 | A saved GPU says it is not available | Your plan does not include it now. NAM-BOT picks one automatically. |
 | Sign-in fails for a work or school account | Your administrator may block third-party apps or Colab. Use a personal account or ask them. |
-| A paid GPU seems to be left running | Choose **Release Now**, or in Colab use **Runtime > Manage sessions**. |
+| A paid GPU seems to be left running | For an idle GPU, choose **Release Now**. For an active job, use **Stop** on its card. If you’re unsure whether the session ended, check **Runtime → Manage sessions** in Colab. |
 
 Do not sign in with a second account to get around a limit: Google forbids using multiple accounts that way.

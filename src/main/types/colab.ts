@@ -75,7 +75,13 @@ export interface ColabRuntimeInfo {
 }
 
 export interface ColabSessionStatus {
-  /** A canceled creation has not yet been ruled out or confirmed released. */
+  /** The service summary also carries each independent runtime, in stable slot order. */
+  sessions?: ColabSessionStatus[]
+  /** A second allocation can be considered now; used to wake a running queue. */
+  parallelReady?: boolean
+  dispatchReady?: boolean
+  parallelRetryAt?: string
+  /** A canceled creation or a runtime release still needs confirmation. */
   cleanupPending?: boolean
   /** The queued owner of a request that can still allocate, even during shutdown. */
   pendingAllocationJobId?: string
@@ -99,6 +105,9 @@ export interface ColabSessionStatus {
 // ---------------------------------------------------------------------------------------
 
 export interface ColabSettings {
+  maxSimultaneousJobs?: 1 | 2
+  /** Opt-in expires when the Google sign-in changes. */
+  parallelSignedInAt?: string
   /** Retain the opt-out on older signed-in profiles until explicitly restored. */
   enabled: boolean
   trainingLocation: JobTrainingTarget
@@ -114,6 +123,7 @@ export interface ColabSettings {
 }
 
 export const DEFAULT_COLAB_SETTINGS: ColabSettings = {
+  maxSimultaneousJobs: 1,
   enabled: false,
   trainingLocation: 'local',
   preferredGpu: 'auto',
@@ -131,6 +141,9 @@ export function normalizeColabSettings(value: unknown): ColabSettings {
   const minutes = (candidate: unknown, fallback: number, max: number): number =>
     typeof candidate === 'number' && Number.isFinite(candidate) ? Math.min(max, Math.max(0, Math.round(candidate))) : fallback
   return {
+    maxSimultaneousJobs: source.maxSimultaneousJobs === 2 ? 2 : 1,
+    ...(source.maxSimultaneousJobs === 2 && typeof source.parallelSignedInAt === 'string' &&
+      source.parallelSignedInAt ? { parallelSignedInAt: source.parallelSignedInAt } : {}),
     enabled: typeof source.enabled === 'boolean' ? source.enabled : DEFAULT_COLAB_SETTINGS.enabled,
     // The old editor default never authorized uploads for existing local work.
     trainingLocation: normalizeJobTrainingTarget(source.trainingLocation),
@@ -142,6 +155,16 @@ export function normalizeColabSettings(value: unknown): ColabSettings {
     fallbackToLocal: typeof source.fallbackToLocal === 'boolean' ? source.fallbackToLocal : DEFAULT_COLAB_SETTINGS.fallbackToLocal,
     releaseOnQuit: typeof source.releaseOnQuit === 'boolean' ? source.releaseOnQuit : DEFAULT_COLAB_SETTINGS.releaseOnQuit
   }
+}
+
+export function eligibleForParallelColab(auth: ColabAuthState): boolean {
+  return auth.status === 'signed-in' && Boolean(auth.account.email?.trim() && auth.account.signedInAt) &&
+    (auth.account.tier === 'pro' || auth.account.tier === 'pro_plus')
+}
+
+export function effectiveColabLimit(settings: ColabSettings, auth: ColabAuthState): 1 | 2 {
+  return settings.enabled && settings.maxSimultaneousJobs === 2 && eligibleForParallelColab(auth) &&
+    auth.status === 'signed-in' && auth.account.signedInAt === settings.parallelSignedInAt ? 2 : 1
 }
 
 // ---------------------------------------------------------------------------------------
@@ -256,7 +279,7 @@ export interface ColabJobHandlers {
  * - fallback-to-local: Colab gave no GPU within maxQueueWaitMinutes and fallbackToLocal is
  *   on. Nothing was trained; the queue should run the job locally.
  */
-export type ColabJobOutcome = 'completed' | 'failed' | 'canceled' | 'fallback-to-local' | 'needs-approval' | 'needs-resume'
+export type ColabJobOutcome = 'completed' | 'failed' | 'canceled' | 'fallback-to-local' | 'needs-approval' | 'needs-resume' | 'deferred'
 
 export interface ColabDownloadedFile {
   remotePath: string
@@ -299,10 +322,12 @@ export interface ColabTrainingService {
   /** Releases the runtime, revokes and forgets the tokens. */
   signOut(): Promise<void>
   getStatus(): ColabSessionStatus
+  /** True when the service can accept this job now, including exact reattachments. */
+  canRunJob?(jobId: string): boolean
   listGpuOptions(): Promise<ColabGpuOption[]>
   /**
    * Trains one job. Never rejects for Colab-side problems: the outcome says what happened.
-   * Only one job runs at a time; a second call while one is running rejects.
+   * Each runtime owns at most one job. The queue checks canRunJob before claiming work.
    */
   runJob(request: ColabJobRequest, handlers: ColabJobHandlers): Promise<ColabJobResult>
   /**
@@ -321,8 +346,8 @@ export interface ColabTrainingService {
    * that is not run again in that time is stopped on Colab.
    */
   getResumableJobs(): Promise<string[]>
-  /** Deletes the runtime now (cancels a running job first). */
-  releaseRuntime(): Promise<void>
+  /** An explicit ID only releases that runtime. No ID releases all on shutdown. */
+  releaseRuntime(runtimeId?: string): Promise<void>
   updateSettings(settings: ColabSettings): void
   onStatus(listener: (status: ColabSessionStatus) => void): () => void
   onAuthState(listener: (state: ColabAuthState) => void): () => void

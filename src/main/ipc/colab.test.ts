@@ -131,10 +131,43 @@ describe('Colab IPC', () => {
     await call('signOut')
     await expect(call('getStatus')).resolves.toEqual({ phase: 'idle' })
     await expect(call('listGpuOptions')).resolves.toHaveLength(1)
-    await call('releaseRuntime')
+    await expect(call('releaseRuntime')).rejects.toThrow('Select the Colab GPU')
+    await call('releaseRuntime', 'runtime-b')
+    expect(service.releaseRuntime).toHaveBeenCalledWith('runtime-b')
     for (const spy of [service.signIn, service.cancelSignIn, service.signOut, service.releaseRuntime]) {
       expect(spy).toHaveBeenCalledTimes(1)
     }
+  })
+
+  it('accepts two trainers only for the paid sign-in that explicitly opted in', async () => {
+    const colab = await load()
+    colab.initializeColab()
+    colab.setupColabIpcHandlers()
+    const settings = { ...DEFAULT_COLAB_SETTINGS, enabled: true, maxSimultaneousJobs: 2, parallelSignedInAt: 'old' }
+    for (const tier of ['free', 'unknown', 'pro', 'pro_plus']) {
+      service.getAuthState.mockReturnValue({ status: 'signed-in', account: { tier, signedInAt: 'current', email: 'paid@example.test' } })
+      await expect(call('saveSettings', settings)).resolves.toMatchObject({ maxSimultaneousJobs: 1 })
+      await expect(call('saveSettings', { ...settings, parallelSignedInAt: 'current' })).resolves.toMatchObject({
+        maxSimultaneousJobs: tier.startsWith('pro') ? 2 : 1
+      })
+    }
+  })
+
+  it('keeps a saved paid limit during unrelated offline edits but allows an immediate downgrade', async () => {
+    const colab = await load()
+    colab.initializeColab()
+    colab.setupColabIpcHandlers()
+    const settings = { ...DEFAULT_COLAB_SETTINGS, enabled: true, maxSimultaneousJobs: 2, parallelSignedInAt: 'current' }
+    const account = { signedInAt: 'current', email: 'paid@example.test', tier: 'pro' }
+    service.getAuthState.mockReturnValue({ status: 'signed-in', account })
+    await call('saveSettings', settings)
+    service.getAuthState.mockReturnValue({ status: 'signed-in', account: { ...account, tier: 'unknown' } })
+    await expect(call('saveSettings', { ...settings, preferredGpu: 'T4' })).resolves.toMatchObject({
+      maxSimultaneousJobs: 2, parallelSignedInAt: 'current', preferredGpu: 'T4'
+    })
+    await expect(call('saveSettings', { ...settings, maxSimultaneousJobs: 1 })).resolves.toMatchObject({ maxSimultaneousJobs: 1 })
+    expect(colab.getColabSettings().parallelSignedInAt).toBeUndefined()
+    await expect(call('saveSettings', settings)).resolves.toMatchObject({ maxSimultaneousJobs: 1 })
   })
 
   it('stores settings, then updates the registry and the service with the stored values', async () => {

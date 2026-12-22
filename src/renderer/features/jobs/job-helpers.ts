@@ -415,7 +415,7 @@ export function getCollapsedSummaryItems(
     case 'preparing':
       return [
         { label: 'Preset', value: presetName },
-        { label: 'Device', value: getDetailedDeviceLabel(runtime) },
+        ...(getRuntimeLane(runtime) === 'colab' ? [] : [{ label: 'Device', value: getDetailedDeviceLabel(runtime) }]),
         { label: 'Epochs', value: epochs }
       ]
     case 'running':

@@ -952,30 +952,21 @@ input[type="number"] {
 /* Guide Toggles */
 .guide-toggle-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
   gap: var(--space-3);
-  margin-bottom: var(--space-6);
+  margin-bottom: var(--space-3);
 }
 
-@media (max-width: 1200px) {
-  .guide-toggle-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
-}
-
-@media (max-width: 700px) {
-  .guide-toggle-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.guide-toggle-btn {
-  text-align: left !important;
-  padding: var(--space-5) !important;
-  display: flex !important;
-  flex-direction: column !important;
+.btn.guide-toggle-btn {
+  text-align: left;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   height: 100%;
-  min-height: 140px;
+  min-height: 120px;
+  white-space: normal;
 }
 
 .guide-toggle-label {
@@ -987,15 +978,18 @@ input[type="number"] {
 .guide-toggle-desc {
   font-family: var(--font-system);
   font-size: var(--text-body);
-  line-height: 1.5;
+  line-height: var(--leading-body);
   text-transform: none;
   letter-spacing: normal;
   color: var(--text-steel);
 }
 
-.guide-toggle-btn.is-toggled .guide-toggle-desc {
-  color: var(--bg-void);
+.guide-toggle-btn[aria-pressed='true'] {
+  color: var(--text-ash);
+  background: var(--surface-selected);
+  border-color: var(--neon-cyan);
 }
+.guide-toggle-btn:hover .guide-toggle-desc { color: inherit; }
 
 .queue-card-actions {
   flex-direction: column;
@@ -1704,6 +1698,16 @@ input[type="number"] {
   flex: 1;
   min-width: 0;
 }
+.file-picker-row .input-error { border-color: var(--neon-magenta); }
+.file-picker-row .btn { flex-shrink: 0; }
+
+.file-picker-dragging {
+  outline: 2px dashed var(--neon-cyan);
+  outline-offset: 2px;
+}
+.file-picker-dragging .form-input {
+  background-color: var(--surface-selected);
+}
 
 .batch-output-list {
   container: batch-output / inline-size;
@@ -2038,10 +2042,11 @@ input[type="number"] {
 .preset-library-list > .job-card:last-child { border-bottom: 0; }
 
 /* Google Colab: shared by job cards, the session panel and Settings. */
-.colab-job-status { display: grid; gap: var(--space-1); margin-top: var(--space-2); min-width: 0; }
+.colab-job-status { display: grid; gap: var(--space-1); margin-top: var(--space-1); min-width: 0; }
 .colab-session-panel { display: grid; gap: var(--space-2); padding: var(--space-4); border: 1px solid var(--border-panel); background: var(--surface-panel); min-width: 0; }
 .colab-session-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
-.colab-status-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); color: var(--text-ash); font-size: var(--text-body); min-width: 0; }
+.colab-status-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); color: var(--text-ash); font-size: var(--text-body); min-width: 0; }
+.colab-phase-group { display: inline-flex; align-items: center; gap: var(--space-1); }
 .colab-phase { font-family: var(--font-arcade); font-size: var(--text-badge); text-transform: uppercase; }
 .colab-tone-ready { color: var(--neon-green); }
 .colab-tone-active { color: var(--neon-gold); }
@@ -2072,15 +2077,30 @@ input[type="number"] {
 }
 .colab-intro p { flex: 1 1 38ch; max-width: 72ch; margin: 0; }
 .colab-info {
+  display: grid;
+  place-items: center;
   color: var(--neon-cyan);
-  font: var(--text-label) var(--font-system);
   background: none;
   border: 0;
-  min-width: var(--control-height-compact);
-  min-height: var(--control-height-compact);
+  width: var(--space-6);
+  height: var(--space-6);
   cursor: pointer;
 }
-.colab-info:hover, .colab-info[aria-expanded="true"] { background: var(--surface-selected); }
+.colab-info:hover, .colab-info:has(+ :popover-open) { background: var(--surface-selected); }
+.colab-compute-help {
+  position-area: bottom;
+  position-try-fallbacks: flip-block;
+  inset: auto;
+  margin: var(--space-1) var(--space-2);
+  width: min(38ch, 100vw - var(--space-4));
+  padding: var(--space-3);
+  border: 1px solid var(--neon-cyan);
+  background: var(--surface-header);
+  color: var(--text-ash);
+  box-shadow: 0 var(--space-2) var(--space-5) #0006;
+}
+.colab-compute-help p + p { margin-top: var(--space-2); }
+.colab-compute-help .colab-link { font: inherit; text-underline-offset: 2px; }
 .colab-minutes { max-width: 120px; }
 .colab-link { color: var(--neon-cyan); font-size: var(--text-secondary); }
 .colab-setup { display: inline-block; }

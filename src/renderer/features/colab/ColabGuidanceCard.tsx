@@ -1,10 +1,12 @@
 import type { JSX } from 'react'
 
-import type { ColabGuidance } from '../../state/colab-api'
+import type { JobColabGuidance } from '../../../shared/training'
 import { getGuidanceSeverityLabel } from './colab-presentation'
 
 /** Guidance from the Colab service: why the app is waiting and what, if anything, to do. */
-export default function ColabGuidanceCard({ guidance }: { guidance: Pick<ColabGuidance, 'severity' | 'title' | 'body'> }): JSX.Element {
+export default function ColabGuidanceCard({ guidance }: { guidance: JobColabGuidance }): JSX.Element | null {
+  // Routine plan tips live behind the phase's info button. Keep all other guidance visible.
+  if (guidance.severity === 'info' && (guidance.code === 'units-unknown' || guidance.code === 'free-tier-tips')) return null
   return (
     <div
       className={`colab-guidance colab-guidance-${guidance.severity}`}

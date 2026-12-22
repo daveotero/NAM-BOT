@@ -73,69 +73,42 @@ function GuideToggle({
 function renderGuideIntro(mode: GuideMode): JSX.Element {
   if (mode === 'nvidia') {
     return (
-      <div style={{
-        backgroundColor: 'rgba(0, 243, 255, 0.05)',
-        padding: '12px',
-        borderLeft: '4px solid var(--neon-cyan)',
-        marginBottom: '16px'
-      }}>
-        <p className="ui-text-body" style={{ color: 'var(--text-steel)', margin: 0 }}>
-          <strong>NVIDIA path:</strong> Choose a PyTorch CUDA build that supports your GPU and driver, then verify GPU access in Diagnostics.
-        </p>
-      </div>
+      <p className="guide-note">
+        <strong>NVIDIA:</strong> Choose a PyTorch CUDA build that supports your GPU and driver, then verify GPU access in Diagnostics.
+      </p>
     )
   }
 
   if (mode === 'apple') {
     return (
-      <div style={{
-        backgroundColor: 'rgba(0, 243, 255, 0.05)',
-        padding: '12px',
-        borderLeft: '4px solid var(--neon-cyan)',
-        marginBottom: '16px'
-      }}>
-        <p className="ui-text-body" style={{ color: 'var(--text-steel)', margin: 0 }}>
-          <strong>Apple Silicon path:</strong> Use the standard PyTorch install. NAM-BOT will check for MPS availability on the Diagnostics page.
-        </p>
-      </div>
+      <p className="guide-note">
+        <strong>Apple Silicon:</strong> Use the standard PyTorch install. Check for MPS availability in Diagnostics.
+      </p>
     )
   }
 
   if (mode === 'amd') {
     return (
-      <div style={{
-        backgroundColor: 'rgba(0, 243, 255, 0.05)',
-        padding: '12px',
-        borderLeft: '4px solid var(--neon-cyan)',
-        marginBottom: '16px'
-      }}>
-        <p className="ui-text-body" style={{ color: 'var(--text-steel)', margin: 0 }}>
-          <strong>AMD ROCm path:</strong> Check your exact GPU and operating system in <a href="https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/compatibility/compatibilityrad/windows/windows_compatibility.html" target="_blank" rel="noopener noreferrer">AMD’s Windows support matrix</a> first. Support applies to individual models, not every card in a Radeon series. This path uses Python 3.12.
-        </p>
-      </div>
+      <p className="guide-note">
+        <strong>AMD ROCm:</strong> Check your exact GPU and operating system in <a href="https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/compatibility/compatibilityrad/windows/windows_compatibility.html" target="_blank" rel="noopener noreferrer">AMD’s Windows support matrix</a> first. Support varies by model within each Radeon series. This path uses Python 3.12.
+      </p>
     )
   }
 
   if (mode === 'intel') {
     return (
-      <p className="ui-text-body">
-        NAM-BOT has an Intel Mac build, but PyTorch ended official Intel Mac binaries after the 2.2 series; see the <a href="https://pytorch.org/blog/pytorch2-2/" target="_blank" rel="noopener noreferrer">PyTorch announcement</a>.
+      <p className="guide-note">
+        <strong>Intel Mac:</strong> PyTorch ended official Intel Mac binaries after the 2.2 series; see the <a href="https://pytorch.org/blog/pytorch2-2/" target="_blank" rel="noopener noreferrer">PyTorch announcement</a>.
         Use <strong>Existing setup</strong> to connect a compatible NAM environment when available. A fresh Intel environment needs compatible older dependencies and is not covered by the Apple Silicon instructions.
       </p>
     )
   }
 
   return (
-    <div style={{
-      backgroundColor: 'rgba(255, 0, 65, 0.05)',
-      padding: '12px',
-      borderLeft: '4px solid var(--neon-magenta)',
-      marginBottom: '16px'
-    }}>
-      <p className="ui-text-body" style={{ color: 'var(--text-steel)', margin: 0 }}>
-        <strong>Standard path:</strong> Install the CPU build for Windows. You can install a compatible GPU build later. No GPU in this computer? Training on the processor works but is slow; see <strong>Google Colab</strong> below to use a free Google GPU instead.
-      </p>
-    </div>
+    <p className="guide-note">
+      <strong>Standard / CPU:</strong> Install the CPU build for Windows. Training on the processor can be slow.
+      You can install a compatible GPU build later or use <strong>Google Colab</strong> when a GPU is available.
+    </p>
   )
 }
 
@@ -143,7 +116,7 @@ function renderTorchInstall(mode: GuideMode): JSX.Element {
   if (mode === 'nvidia') {
     return (
       <>
-        <p className="ui-text-body">
+        <p>
           Open the <a href="https://pytorch.org/get-started/locally/" target="_blank" rel="noopener noreferrer">PyTorch installation selector</a>.
           Choose Stable, Windows, Pip, Python, and a CUDA version supported by your GPU and driver. Run its installation command in the activated environment.
           If you are replacing a different PyTorch build, remove that build first:
@@ -156,7 +129,7 @@ function renderTorchInstall(mode: GuideMode): JSX.Element {
           label="Verify CUDA after installation"
           command={'python -c "import torch; print(torch.__version__); print(torch.version.cuda); print(torch.cuda.is_available()); print(torch.cuda.device_count()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else None)"'}
         />
-        <p className="ui-text-body" style={{ color: 'var(--text-steel)', marginTop: '-8px', marginBottom: '16px' }}>
+        <p>
           Expect a CUDA build value, <strong>True</strong> for GPU availability, and your GPU’s name. If it prints False, check the selected wheel and driver requirements before training.
         </p>
       </>
@@ -166,7 +139,7 @@ function renderTorchInstall(mode: GuideMode): JSX.Element {
   if (mode === 'amd') {
     return (
       <>
-        <p className="ui-text-body">
+        <p>
           Follow <a href="https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/install/installrad/windows/install-pytorch.html" target="_blank" rel="noopener noreferrer">AMD’s native Windows PyTorch instructions</a> for the graphics driver, ROCm environment packages, and PyTorch packages.
           Run the commands for your shell in the activated environment and keep all packages from the same documented release.
         </p>
@@ -174,7 +147,7 @@ function renderTorchInstall(mode: GuideMode): JSX.Element {
           label="Verify ROCm after installation"
           command={'python -c "import torch; print(\'CUDA Available:\', torch.cuda.is_available()); print(\'HIP Version:\', torch.version.hip)"'}
         />
-        <p className="ui-text-body" style={{ color: 'var(--text-steel)', marginTop: '-8px', marginBottom: '16px' }}>
+        <p>
           Expected result: <strong>CUDA Available: True</strong> and <strong>HIP Version:</strong> shows a version string. Note: torch.version.cuda will be None for ROCm builds.
         </p>
       </>
@@ -185,7 +158,7 @@ function renderTorchInstall(mode: GuideMode): JSX.Element {
     <>
       {mode === 'apple' && (
         <>
-          <p className="ui-text-body">Check <a href="https://developer.apple.com/metal/pytorch/" target="_blank" rel="noopener noreferrer">Apple’s PyTorch requirements</a> for your macOS version. Install Xcode command-line tools if needed:</p>
+          <p>Check <a href="https://developer.apple.com/metal/pytorch/" target="_blank" rel="noopener noreferrer">Apple’s PyTorch requirements</a> for your macOS version. Install Xcode command-line tools if needed:</p>
           <CopyableCodeBlock label="Install Apple command-line tools" command="xcode-select --install" />
         </>
       )}
@@ -196,7 +169,7 @@ function renderTorchInstall(mode: GuideMode): JSX.Element {
       {mode === 'apple' && (
         <>
           <CopyableCodeBlock label="Verify Apple GPU access" command={'python -c "import torch; print(torch.__version__); print(torch.backends.mps.is_available())"'} />
-          <p className="ui-text-body">Expect <strong>True</strong> for MPS availability. If it prints False, check macOS, the Python architecture, and PyTorch against Apple’s requirements.</p>
+          <p>Expect <strong>True</strong> for MPS availability. If it prints False, check macOS, the Python architecture, and PyTorch against Apple’s requirements.</p>
         </>
       )}
     </>
@@ -211,94 +184,75 @@ export default function Help() {
       <div className="panel editor-sheet">
         <PropertySection id="guide-existing" title="Existing setup">
 
-          <div className="guide-content">
-            <p style={{ color: 'var(--text-steel)', marginBottom: '16px' }}>
-              NAM-BOT needs a Conda environment containing Neural Amp Modeler and PyTorch. The desktop installer installs the app; the environment runs your training.
-              If NAM already works on this machine, connect that environment below.
+          <div className="guide-content ui-text-body">
+            <p>
+              To train on this computer, connect a Conda environment containing Neural Amp Modeler and PyTorch.
+              If NAM already works here, use that environment. For cloud training, go to <strong>Google Colab</strong>.
             </p>
-            <p style={{ color: 'var(--text-steel)', marginBottom: '16px' }}>
+            <p>
               NAM-BOT checks package metadata before importing NAM or Lightning and blocks compromised Lightning versions <strong>2.6.2</strong> and <strong>2.6.3</strong>.
               If either was installed, follow the <a href="https://github.com/Lightning-AI/pytorch-lightning/security/advisories/GHSA-w37p-236h-pfx3" target="_blank" rel="noopener noreferrer">maintainers’ recovery advisory</a> before reusing the environment; replacing the package alone does not address possible credential exposure.
               Use <strong>neural-amp-modeler 0.13.0 or newer</strong> for fresh installs and A2 training.
             </p>
 
-            <div style={{
-              backgroundColor: 'rgba(0, 243, 255, 0.05)',
-              padding: '12px',
-              borderLeft: '4px solid var(--neon-cyan)',
-              marginBottom: '16px'
-            }}>
-              <p className="ui-text-body" style={{ color: 'var(--text-steel)', margin: 0 }}>
-                <strong>Use this path if:</strong> you can already run NAM training from its built-in GUI or from your existing terminal workflow and just want NAM-BOT to use that same environment.
-              </p>
-            </div>
-
-            <div style={{
-              backgroundColor: 'rgba(0, 243, 255, 0.05)',
-              padding: '12px',
-              borderLeft: '4px solid var(--neon-cyan)',
-              marginBottom: '16px'
-            }}>
-              <p className="ui-text-body" style={{ color: 'var(--text-steel)', margin: 0 }}>
-                <strong>macOS note:</strong> use <strong>Terminal</strong> instead of Command Prompt or PowerShell, expect the Conda command to be <code style={{ color: 'var(--neon-cyan)' }}>conda</code>, and on Apple Silicon the accelerator path is <strong>MPS</strong> rather than CUDA.
-              </p>
-            </div>
+            <p className="guide-note">
+              <strong>macOS:</strong> Run <code>conda</code> in <strong>Terminal</strong>. On Apple Silicon, look for <strong>MPS</strong> in Diagnostics.
+            </p>
 
             <h3 className="guide-step-title">
               1. Open Settings
             </h3>
-            <ol style={{ color: 'var(--text-steel)', paddingLeft: '20px', marginBottom: '16px' }}>
+            <ol>
               <li>Go to <strong>Settings</strong> in the left menu</li>
               <li>Use the detected Conda executable, or browse to the executable used by your installation</li>
               <li>Choose <strong>Conda Environment Name</strong> or <strong>Conda Environment Prefix</strong></li>
               <li>Enter the environment name or its folder’s full path. A prefix points to the environment folder, not its Python executable</li>
             </ol>
             <CopyableCodeBlock label="List Conda environments" command="conda env list" />
-            <p className="ui-text-body">Run this in Anaconda Prompt on Windows or Terminal on macOS to find environment names and paths.</p>
+            <p>Run this in Anaconda Prompt on Windows or Terminal on macOS to find environment names and paths.</p>
 
             <h3 className="guide-step-title">
               2. Wait for Saved
             </h3>
-            <p style={{ color: 'var(--text-steel)', marginBottom: '16px' }}>
+            <p>
               Settings save automatically after a short pause. Wait for <strong>Saved</strong> in the toolbar. <strong>Validate Backend</strong> also saves the visible settings before checking them.
             </p>
 
             <h3 className="guide-step-title">
               3. Check Diagnostics
             </h3>
-            <p style={{ color: 'var(--text-steel)', marginBottom: '8px' }}>
+            <p>
               Open <strong>Diagnostics</strong> and confirm the summary tiles and check matrix show:
             </p>
-            <ol style={{ color: 'var(--text-steel)', paddingLeft: '20px', marginBottom: '16px' }}>
+            <ol>
               <li><strong>Backend</strong> is ready</li>
               <li><strong>Training Launch</strong> is ready</li>
               <li><strong>Accelerator</strong> shows the GPU you expect, if you plan to train with GPU acceleration</li>
               <li><strong>NAM Version</strong> is 0.13.0 or newer for A2 presets</li>
             </ol>
-            <p className="ui-text-body">CPU-only status is expected for the Standard path. If a check fails, follow <strong>Actions</strong>, then <strong>Re-check All</strong>. For help, open <strong>Advanced details &gt; Show Details</strong> and use <strong>Copy AI Prompt</strong> or <strong>Copy Raw JSON</strong>. Review these before sharing; they contain local environment paths and machine details.</p>
+            <p>CPU-only status is expected for the Standard path. If a check fails, follow <strong>Actions</strong>, then <strong>Re-check All</strong>. For help, open <strong>Advanced details &gt; Show Details</strong> and use <strong>Copy AI Prompt</strong> or <strong>Copy Raw JSON</strong>. Review these before sharing; they contain local environment paths and machine details.</p>
 
             <h3 className="guide-step-title">
-              4. Start Using NAM-BOT
+              4. Create a job
             </h3>
-            <ol style={{ color: 'var(--text-steel)', paddingLeft: '20px' }}>
+            <ol>
               <li>Go to <strong>Jobs</strong></li>
               <li>Choose <strong>New Job</strong>, or use <strong>Add audio files</strong> to add a captured output recording</li>
               <li>Choose <strong>Default</strong> input if you captured the bundled NAM V3 signal. Otherwise choose <strong>Custom</strong> and select the dry signal used for your recording. <strong>Save Default to Disk</strong> exports the bundled signal for making a new capture</li>
-              <li>Select the captured output audio and a preset. The initial default, <strong>A2 Standard</strong>, uses Balanced auto convergence with a 2,000-epoch maximum and can finish earlier</li>
+              <li>Drop the captured recording onto <strong>Output Audio</strong> or choose <strong>Browse</strong>. Select a preset. The initial default, <strong>A2 Standard</strong>, uses Balanced auto convergence with a 2,000-epoch maximum and can finish earlier</li>
               <li>Review latency, the model output folder, filename options, and optional PNG/HTML reports. <strong>Auto-align</strong> recognizes NAM signals; use a known manual delay for other inputs</li>
               <li>Choose <strong>Save Job</strong>, then <strong>Queue</strong> on the draft</li>
             </ol>
-            <p className="ui-text-body">Monitor progress in Jobs or Dashboard. In Jobs, <strong>Save Snapshot</strong> exports the best available checkpoints while training continues. <strong>Stop</strong> there offers save-and-stop, discard, or keep-training choices. Dashboard’s Stop cancels directly. After restarting the app, use <strong>Resume Queue</strong> to continue waiting jobs.</p>
-            <p className="ui-text-body">Open the finished card’s model or output-folder link to find your <code>.nam</code> file, then load it into a compatible Neural Amp Modeler player.</p>
+            <p>Monitor progress in Jobs or Dashboard. In Jobs, <strong>Save Snapshot</strong> exports the best available checkpoints while training continues. <strong>Stop</strong> offers save-and-stop, discard, or keep-training choices. After restarting the app, use <strong>Resume Queue</strong> to continue waiting jobs.</p>
+            <p>Open the finished card’s model or output-folder link to find your <code>.nam</code> file, then load it into a compatible Neural Amp Modeler player.</p>
           </div>
         </PropertySection>
 
         <PropertySection id="guide-new" title="Set up NAM from scratch">
 
-          <div className="guide-content">
-            <p style={{ color: 'var(--text-steel)', marginBottom: '16px' }}>
-              Use this section if you do <strong>not</strong> already have a working NAM environment and need to build one from the beginning.
-              Pick the setup path that matches your machine so you only see the PyTorch instructions that apply to you.
+          <div className="guide-content ui-text-body">
+            <p>
+              To set up a new local environment, choose your hardware below. The PyTorch instructions change to match your selection.
             </p>
 
             <div className="guide-toggle-grid">
@@ -319,31 +273,24 @@ export default function Help() {
             <h3 className="guide-step-title">
               1. Install Miniconda
             </h3>
-            <p style={{ color: 'var(--text-steel)', marginBottom: '8px' }}>
-              Install <a href="https://www.anaconda.com/docs/getting-started/installation" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--neon-cyan)' }}>Miniconda</a>, or use your existing Anaconda installation.
+            <p>
+              Install <a href="https://www.anaconda.com/docs/getting-started/installation" target="_blank" rel="noopener noreferrer">Miniconda</a>, or use your existing Anaconda installation.
             </p>
-            <p style={{ color: 'var(--text-steel)' }}>
+            <p>
               On Windows, accept the installer defaults and open <strong>Anaconda Prompt</strong> from the Start menu. On macOS, follow the shell-initialization instructions and open a new <strong>Terminal</strong> window.
             </p>
-            <div style={{
-              backgroundColor: 'rgba(0, 243, 255, 0.05)',
-              padding: '12px',
-              borderLeft: '4px solid var(--neon-cyan)',
-              marginBottom: '16px'
-            }}>
-              <p className="ui-text-body" style={{ color: 'var(--text-steel)', margin: 0 }}>
-                Adding Conda to the global PATH is optional. NAM-BOT can use the full executable path in Settings.
-              </p>
-            </div>
-            <p className="ui-text-body" style={{ color: 'var(--text-steel)', marginTop: '-4px', marginBottom: '16px' }}>
+            <p className="guide-note">
+              Adding Conda to the global PATH is optional. NAM-BOT can use the full executable path in Settings.
+            </p>
+            <p>
               On Apple Silicon, choose the Apple Silicon installer. For an unsigned macOS app, follow <a href="https://support.apple.com/en-us/102445" target="_blank" rel="noopener noreferrer">Apple’s instructions for opening a trusted app</a> if Gatekeeper prevents the first launch.
             </p>
 
               <>
                 <h3 className="guide-step-title">
-                  2. Create NAM Environment
+                  2. Create a NAM environment
                 </h3>
-                <p style={{ color: 'var(--text-steel)', marginBottom: '16px' }}>
+                <p>
                   In Anaconda Prompt on Windows or Terminal on macOS, run these commands <strong>one at a time</strong>. If an environment named <code>nam</code> already exists, connect it through Existing setup or choose a different name here and in Settings.
                 </p>
 
@@ -358,7 +305,7 @@ export default function Help() {
               </>
 
             <h3 className="guide-step-title">
-              3. Install PyTorch for This Machine
+              3. Install PyTorch and NAM
             </h3>
             {renderTorchInstall(guideMode)}
 
@@ -372,10 +319,10 @@ export default function Help() {
             <h3 className="guide-step-title">
               4. Configure NAM-BOT
             </h3>
-            <ol style={{ color: 'var(--text-steel)', paddingLeft: '20px' }}>
+            <ol>
               <li>Go to <strong>Settings</strong></li>
               <li>Leave the default Conda executable unchanged unless your install needs a custom path</li>
-              <li>Leave the default environment name as <code style={{ color: 'var(--neon-cyan)' }}>nam</code> unless you intentionally created a different environment</li>
+              <li>Leave the default environment name as <code>nam</code> unless you intentionally created a different environment</li>
               <li>Under <strong>Folders</strong>, choose a <strong>Default Model Output Root</strong> for run subfolders containing models, checkpoints, and training logs. <strong>Workspace Root</strong> separately holds NAM-BOT's generated configs, training controls, ESR history, and working terminal logs</li>
               <li>Wait for <strong>Saved</strong> in the toolbar</li>
             </ol>
@@ -383,17 +330,17 @@ export default function Help() {
             <h3 className="guide-step-title">
               5. Validate
             </h3>
-            <p style={{ color: 'var(--text-steel)' }}>
+            <p>
               NAM-BOT validates the selected setup automatically on startup. You can always go to <strong>Diagnostics</strong> and click <strong>Re-check All</strong> to inspect backend readiness, Training Launch readiness, GPU visibility, and NAM version detection together.
             </p>
-            <p className="ui-text-body" style={{ color: 'var(--text-steel)', marginTop: '8px' }}>
+            <p>
               On Windows, GPU diagnostics check for both NVIDIA CUDA and AMD ROCm GPUs. On Apple Silicon, the same screen also reports whether PyTorch can see <strong>MPS</strong>.
             </p>
 
             <h3 className="guide-step-title">
-              6. Create a Job
+              6. Create a job
             </h3>
-            <ol style={{ color: 'var(--text-steel)', paddingLeft: '20px' }}>
+            <ol>
               <li>Go to <strong>Jobs</strong></li>
               <li>Choose <strong>New Job</strong></li>
               <li>Match the input signal to the captured output recording, as described in Existing setup</li>
@@ -410,7 +357,7 @@ export default function Help() {
         </PropertySection>
 
         <PropertySection id="guide-links" title="Links">
-          <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+          <div className="guide-links">
             <a href="https://github.com/sdatkinson/neural-amp-modeler" target="_blank" rel="noopener noreferrer" className="btn btn-primary">
               NAM GitHub
             </a>

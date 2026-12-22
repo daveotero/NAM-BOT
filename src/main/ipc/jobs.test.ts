@@ -61,6 +61,14 @@ afterEach(() => {
 })
 
 describe('draft/queue IPC durability', () => {
+  it.each(['jobs:cancel', 'jobs:forceStop'])('requires an explicit job ID for %s', async command => {
+    await expect(invoke(command)).rejects.toThrow('Invalid job ID')
+    for (const id of [null, false, 42, [], { jobId: 'first' }, '', '   ']) {
+      await expect(invoke(command, id)).rejects.toThrow('Invalid job ID')
+    }
+    await expect(invoke(command, 'already-finished')).resolves.toBeUndefined()
+  })
+
   it.each([false, true])('strips frozen legacy destinations on unqueue (all=%s)', async all => {
     const frozenJob = { ...draftInput('Legacy'), id: 'legacy', trainingTarget: 'colab' }
     writeFileSync(join(harness.root, 'queue.json'), JSON.stringify([{

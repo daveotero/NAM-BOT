@@ -98,7 +98,9 @@ function formatWait(minutes: number): string {
 export function quotaExhaustedGuidance(tier: ColabTier, retryInMinutes: number, fallbackToLocal: boolean): ColabGuidance {
   const paid = tier === 'pro' || tier === 'pro_plus'
   return guidance('quota-exhausted', 'warning', 'Colab is making this account wait for a GPU', [
-    paid
+    tier === 'unknown'
+      ? 'Google has not confirmed the Colab plan. This account cannot get another GPU right now.'
+      : paid
       ? 'Google Colab is not handing this account a GPU at the moment. It can also mean the account has no compute units left, in which case Colab treats it like a free account.'
       : 'Google limits how much GPU time free Colab accounts get, and this account has reached that limit for now. Google does not say how long that lasts; it can take around an hour.',
     `NAM-BOT keeps your job in line and keeps trying: it asks again in ${formatWait(retryInMinutes)}, and deliberately no more often than that.`,
@@ -211,7 +213,7 @@ export function freeTierTipsGuidance(): ColabGuidance {
 
 export function unitsUnknownGuidance(): ColabGuidance {
   return guidance('units-unknown', 'info', 'Compute units are not shown here',
-    'Training on Colab uses compute units from your Colab plan for as long as the GPU is in use. Google does not let apps read your remaining balance, so check it at colab.research.google.com/signup. In our tests a T4 GPU used about 1.3 units per hour and an L4 about 2.7, so a long training can cost several units. If the units run out, Colab treats the account like a free one.')
+    'Your Colab plan uses compute units while a GPU is assigned. NAM-BOT cannot read your balance. In a Colab notebook, choose Runtime → View resources using the same Google account as NAM-BOT.')
 }
 
 /** The standing note shown while a job trains normally, by account type. */

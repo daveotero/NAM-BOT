@@ -152,6 +152,8 @@ export class FakeColab {
    */
   kernelStartFailures = 0
   kernelProbeFailures = 0
+  ignoreKernelDelete = false
+  beforeTrainingOpen?: () => Promise<void>
   refusals: Refusal[] = []
   /** Simulated time a creation takes (lets a test cancel in the middle of it). */
   createDelayMs = 0
@@ -589,7 +591,7 @@ export class FakeColab {
       },
       deleteKernel: async (kernelId): Promise<void> => {
         guard('Deleting kernel')
-        runtime.kernels.delete(kernelId)
+        if (!this.ignoreKernelDelete) runtime.kernels.delete(kernelId)
         if (runtime.trainer) runtime.trainer.done = true
       },
       holdConnection: (kernelId, signal, onEvent): Promise<{ connects: number; drops: number }> => {
@@ -617,8 +619,10 @@ export class FakeColab {
         if (!runtime.kernels.has(kernelId)) {
           throw new KernelConnectionLostError('Kernel websocket closed (code 1006)')
         }
+        const cell = parseCellMarker(code)
+        if (cell?.kind === 'training') await this.beforeTrainingOpen?.()
         hooks.onOpen?.()
-        return await this.runCell(runtime, kernelId, parseCellMarker(code), hooks.onOutput)
+        return await this.runCell(runtime, kernelId, cell, hooks.onOutput)
       }
     }
     return {

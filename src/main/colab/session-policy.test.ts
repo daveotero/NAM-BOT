@@ -131,6 +131,8 @@ describe('GPU options', () => {
     expect(parseTier('SUBSCRIPTION_TIER_PRO')).toBe('pro')
     expect(parseTier('SUBSCRIPTION_TIER_PRO_PLUS')).toBe('pro_plus')
     expect(parseTier('SUBSCRIPTION_TIER_UNSPECIFIED')).toBe('unknown')
+    expect(parseTier('SUBSCRIPTION_TIER_PROMOTIONAL')).toBe('unknown')
+    expect(parseTier('SUBSCRIPTION_TIER_FREE_TRIAL')).toBe('unknown')
     expect(maxSessionMs('free') / 3_600_000).toBe(12)
     expect(maxSessionMs('unknown') / 3_600_000).toBe(12)
     // Google states 24 hours only for Pro+; Pro has no published number.
@@ -181,7 +183,7 @@ describe('guidance texts', () => {
     expect(sessionLimitGuidance('pro_plus', 25, 24).body).toContain('up to 24 hours')
     expect(sessionLimitGuidance('pro', 25, 12).body).toContain('does not publish')
     expect(sessionLimitGuidance('pro', 25, 12).body).not.toContain('24')
-    expect(unitsUnknownGuidance().body).toContain('1.3 units per hour')
+    expect(unitsUnknownGuidance().body).toContain('Runtime → View resources')
     expect(freeTierTipsGuidance().body).toContain('cannot promise')
   })
 
@@ -196,6 +198,7 @@ describe('guidance texts', () => {
     expect(trainingGuidance('free')?.code).toBe('free-tier-tips')
     expect(trainingGuidance('pro')?.code).toBe('units-unknown')
     expect(trainingGuidance('unknown')).toBeNull()
+    expect(quotaExhaustedGuidance('unknown', 15, false).body).not.toMatch(/free Colab/i)
   })
 })
 

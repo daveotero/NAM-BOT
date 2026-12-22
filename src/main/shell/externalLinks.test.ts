@@ -14,6 +14,17 @@ function sourceFiles(directory: string): string[] {
 }
 
 describe('external links', () => {
+  it('allows only the fixed Colab welcome notebook, without account or redirect parameters', () => {
+    const notebook = 'https://colab.research.google.com/notebooks/welcome.ipynb'
+    expect(isTrustedExternalUrl(notebook)).toBe(true)
+    for (const other of ['?authuser=1', '?redirect=https://example.com', '#section', '/other']) {
+      expect(isTrustedExternalUrl(notebook + other)).toBe(false)
+    }
+    expect(isTrustedExternalUrl('https://colab.research.google.com/signup')).toBe(false)
+    expect(isTrustedExternalUrl(notebook.replace('welcome', 'another'))).toBe(false)
+    expect(isTrustedExternalUrl(notebook.replace('google.com', 'google.com.example.net'))).toBe(false)
+  })
+
   it('opens only https links to trusted hosts', () => {
     expect(isTrustedExternalUrl('https://github.com/daveotero/nam-bot')).toBe(true)
     expect(isTrustedExternalUrl('http://github.com/daveotero/nam-bot')).toBe(false)

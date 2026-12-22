@@ -1412,6 +1412,7 @@ describe('canceling', () => {
     const second = createHarness({ clock, world, stateStore })
     await second.engine.whenReady()
     expect(world.deleted).toEqual([pending.name])
+    expect(parseState(stateStore.load()).createTimes).toEqual([clock.now()])
     expect((await clock.runUntil(second.start('next').promise)).outcome).toBe('completed')
     expect(world.createdCount()).toBe(1)
   })
@@ -1623,7 +1624,7 @@ describe('sign-in and tokens', () => {
     expect(harness.world.createRequests).toHaveLength(0)
   })
 
-  it('needs a new sign-in mid-training: stops with reauth guidance', async () => {
+  it('preserves the unverified assignment when authentication fails mid-training', async () => {
     const harness = createHarness()
     harness.world.totalEpochs = 100
     const { promise } = harness.start('job-1')
@@ -1632,7 +1633,8 @@ describe('sign-in and tokens', () => {
     harness.world.unauthorizedCalls = Number.POSITIVE_INFINITY
     harness.world.reclaim()
     const result = await harness.clock.runUntil(promise)
-    expect(result.outcome).toBe('failed')
+    expect(result.outcome).toBe('needs-approval')
+    expect(parseState(harness.stateStore.load()).job).toMatchObject({ jobId: 'job-1', awaitingReauth: true })
     expect(result.guidance?.code).toBe('reauth-required')
     expect(harness.engine.getAuthState()).toMatchObject({ status: 'error', needsReauth: true })
   })

@@ -6,10 +6,11 @@ import { defaultJobSpec, type JobRuntimeState } from '../../../shared/training'
 import { DEFAULT_COLAB_SETTINGS, createIdleColabStatus, type ColabAuthState, type ColabSessionStatus } from '../../state/colab-api'
 import { ColabJobStatusView } from './ColabJobStatus'
 import { getColabDiagnosticRows, hasNoUsableLocalGpu } from './colab-diagnostics'
-import { buildGpuChoices, formatNextRetry, getColabAvailability, getColabDiagnosticSummary, getUnitRateHint } from './colab-presentation'
+import { buildGpuChoices, formatNextRetry, getColabAvailability, getColabDiagnosticSummary, getColabStatusDetail, getUnitRateHint, pendingLimitNotice, queueUsageNotice } from './colab-presentation'
 import { needsFreeTierNotice } from './free-tier-notice'
 import { getJobColabView, runtimeLocation } from './job-colab-view'
-import { getDisplayState, getStatusSentence } from '../jobs/job-helpers'
+import { assignedGpus, combinedRate } from './colab-sessions'
+import { getCollapsedSummaryItems, getDisplayState, getStatusSentence } from '../jobs/job-helpers'
 
 (globalThis as unknown as { React: typeof React }).React = React
 
@@ -39,6 +40,23 @@ const waiting: ColabSessionStatus = {
 }
 
 describe('Colab job status', () => {
+  it('matches live GPUs and reconnects by job ID, including two GPUs of the same type', () => {
+    const a: ColabSessionStatus = { ...waiting, phase: 'training', runtime: { id: 'gpu-a', gpu: 'L4', startedAt: '' }, guidance: null }
+    const b: ColabSessionStatus = { ...a, jobId: 'job-2', phase: 'reconnecting',
+      runtime: { id: 'gpu-b', gpu: 'T4', startedAt: '' }, reconnectCount: 2 }
+    const status = { ...a, sessions: [a, b] }
+    const job = buildRuntime({ status: 'running', jobId: 'job-2' })
+    expect(getJobColabView(job, status)).toMatchObject({ gpu: 'T4', live: { phase: 'reconnecting', reconnectCount: 2 } })
+    expect(runtimeLocation(job, status, true)).toBe('Colab T4')
+    expect(getJobColabView(buildRuntime({ jobId: 'job-3' }), status)?.live).toBeNull()
+    const input = { available: true, settings: enabled, status, authState: signedIn }
+    expect(getColabDiagnosticSummary(input).detail).toBe('Free · L4 + T4')
+    expect(getColabDiagnosticRows(input).slice(-2).map(row => row.detail)).toEqual(['GPU: L4', 'GPU: T4'])
+    const options = [{ id: 'L4', label: 'L4', computeUnitsPerHour: 2.73, eligible: true }]
+    expect(combinedRate(options, assignedGpus(status))).toContain('combined rate unknown')
+    expect(combinedRate(options, ['L4', 'L4'])).toContain('5.46 compute units/hour total')
+  })
+
   it('shows nothing for a local job', () => {
     const runtime = buildRuntime()
     runtime.frozenJob.trainingTarget = 'local'
@@ -81,6 +99,14 @@ describe('Colab presentation', () => {
     expect(formatNextRetry(new Date(now).toISOString(), now)).toBe('Trying again now')
   })
 
+  it('avoids repeating GPU names and preserves setup and recovery details', () => {
+    expect(getColabStatusDetail('starting-runtime', 'Colab assigned a A100 GPU; starting it.', 'A100')).toBeNull()
+    expect(getColabStatusDetail('starting-runtime', 'Using the ready L4 GPU.', 'L4')).toContain('Reusing')
+    expect(getColabStatusDetail('training', 'Training on the Colab A100 GPU.')).toBeNull()
+    expect(getColabStatusDetail('training', 'Training on the Colab A100 GPU resumed.')).toContain('resumed')
+    expect(getColabStatusDetail('preparing', 'Uploading capture.wav to Colab: 50%')).toContain('50%')
+  })
+
   it('reports Colab in diagnostics', () => {
     const base = { available: true, settings: enabled, status: createIdleColabStatus() }
     expect(getColabDiagnosticSummary({ ...base, authState: { status: 'signed-out' } })).toMatchObject({ label: 'Not connected', status: 'skip' })
@@ -106,11 +132,35 @@ describe('free-tier notice and unit rates', () => {
     expect(needsFreeTierNotice('both', signedIn)).toBe(true)
     expect(needsFreeTierNotice('local', signedIn)).toBe(false)
     expect(needsFreeTierNotice('colab', { status: 'signed-out' })).toBe(false)
-    expect(needsFreeTierNotice('colab', { status: 'signed-in', account: { email: null, tier: 'unknown', signedInAt: '' } })).toBe(true)
+    expect(needsFreeTierNotice('colab', { status: 'signed-in', account: { email: null, tier: 'unknown', signedInAt: '' } })).toBe(false)
     expect(needsFreeTierNotice('colab', { status: 'signed-in', account: { email: null, tier: 'pro', signedInAt: '' } })).toBe(false)
     stub('true')
     expect(needsFreeTierNotice('colab', signedIn)).toBe(false)
     vi.unstubAllGlobals()
+  })
+
+  it('discloses pending paid reactivation and separates current costs from possible extra GPUs', () => {
+    const settings = { ...enabled, maxSimultaneousJobs: 2, parallelSignedInAt: 'same' } as const
+    const auth: ColabAuthState = { status: 'signed-in', account: { email: 'paid@example.test', tier: 'unknown', signedInAt: 'same' } }
+    const status = createIdleColabStatus()
+    expect(queueUsageNotice(settings, auth, status, [])).toContain('Saved: 2. Limited to 1')
+    expect(queueUsageNotice(settings, auth, status, [])).not.toMatch(/free/i)
+    auth.account.tier = 'pro'
+    expect(pendingLimitNotice(settings, auth)).toBeNull()
+    expect(pendingLimitNotice({ ...settings, parallelSignedInAt: 'earlier' }, auth)).toContain('opt in again')
+    const gpu = (id: string, model: string): ColabSessionStatus => ({ ...createIdleColabStatus(), runtime: { id, gpu: model, startedAt: '' } })
+    const options = [
+      { id: 'L4', label: 'L4', computeUnitsPerHour: 2.73, eligible: true },
+      { id: 'T4', label: 'T4', computeUnitsPerHour: 1.32, eligible: true },
+      { id: 'X', label: 'X', computeUnitsPerHour: null, eligible: true }
+    ]
+    status.sessions = [gpu('a', 'L4')]
+    expect(queueUsageNotice(settings, auth, status, options)).toContain('2.73 compute units/hour total. Possible additional GPU:')
+    for (const [model, expected] of [['T4', '~4.05 compute units/hour total'], ['L4', '~5.46 compute units/hour total'], ['X', 'combined rate unknown'], ['missing', 'combined rate unknown']]) {
+      status.sessions = [gpu('a', 'L4'), gpu('b', model)]
+      expect(queueUsageNotice(settings, auth, status, options)).toBe(`In use: L4 + ${model}: ${expected}.`)
+      expect(queueUsageNotice(enabled, auth, status, options)).toContain(expected)
+    }
   })
 
   it('gives paid accounts the hourly rate of the GPU that will be asked for', () => {
@@ -129,6 +179,32 @@ describe('free-tier notice and unit rates', () => {
 
 describe('queued Colab runs and fallbacks', () => {
   const recorded = { waitingForGpu: false, phase: 'training', message: 'Training on a Google GPU.', nextRetryAt: null, attempt: 0, guidance: null, gpu: 'T4', reconnectCount: 0, restartCount: 0 }
+
+  it.each([null, 'Training on the Colab T4 GPU.', 'Training on a Google GPU.', 'Training on Colab'])(
+    'keeps routine training compact for %s', (message: string | null) => {
+      const runtime = buildRuntime({ status: 'running', colab: { ...recorded, message,
+        guidance: { severity: 'info', code: 'units-unknown', title: 'Compute units are not shown here', body: 'Old plan note' } } })
+      const view = getJobColabView(runtime, createIdleColabStatus())
+      if (!view) throw new Error('expected a Colab view')
+      const html = renderToStaticMarkup(React.createElement(ColabJobStatusView, { view, nowMs: now, location: 'Google Colab T4' }))
+      expect(html).not.toMatch(/colab-status-message|colab-guidance|Old plan note/)
+      expect(html).toContain('About compute unit balance')
+      expect(html).toContain('Check in Colab')
+    })
+
+  it('keeps non-routine training details, free-tier help, warnings and one preparing device label', () => {
+    const runtime = buildRuntime({ status: 'preparing', colab: { ...recorded, message: 'Training on Colab resumed at epoch 12.',
+      guidance: { severity: 'info', code: 'free-tier-tips', title: 'Free GPUs', body: 'Old free note' } } })
+    expect(getCollapsedSummaryItems(runtime, 'Standard', now).map(item => item.label)).toEqual(['Preset', 'Epochs'])
+    const view = getJobColabView(runtime, createIdleColabStatus())
+    if (!view?.live?.guidance) throw new Error('expected a Colab view with guidance')
+    const render = (): string => renderToStaticMarkup(React.createElement(ColabJobStatusView, { view, nowMs: now }))
+    expect(render()).toContain('resumed at epoch 12')
+    expect(render()).toContain('interrupt free sessions')
+    expect(render()).not.toContain('Old free note')
+    view.live.guidance.severity = 'warning'
+    expect(render()).toContain('colab-guidance-warning')
+  })
 
   it('shows an interrupted run as reconnecting, not as training or an error', () => {
     const runtime = buildRuntime({ errorCategory: 'colab_resume_pending', colab: { ...recorded, resumePending: true } })

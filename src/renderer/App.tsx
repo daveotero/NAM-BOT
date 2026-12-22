@@ -162,7 +162,18 @@ function AppShell() {
   }, [detectConda, loadSavedDiagnostics, loadSettings, loadPresets, loadJobs, loadUpdateStatus, subscribeToJobEvents])
 
   // Colab state is pushed from the main process for as long as the window is open.
-  useEffect(() => useColabStore.getState().connect(), [])
+  useEffect(() => {
+    const disconnect = useColabStore.getState().connect()
+    const refresh = (): void => {
+      const state = useColabStore.getState()
+      if (state.authState.status === 'signed-in') void state.loadGpuOptions()
+    }
+    window.addEventListener('online', refresh)
+    return () => {
+      window.removeEventListener('online', refresh)
+      disconnect()
+    }
+  }, [])
 
   useEffect(() => {
     return window.namBot.events.onBackendValidationUpdated((summary: unknown) => {

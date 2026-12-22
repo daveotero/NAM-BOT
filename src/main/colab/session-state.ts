@@ -17,6 +17,7 @@ export interface PersistedRuntime {
 
 export interface PersistedJob {
   jobId: string
+  awaitingReauth?: boolean
   /** Bytes of train.log already delivered. */
   logOffset: number
   /** Bytes of esr-history.jsonl already mirrored. */
@@ -41,17 +42,27 @@ export interface PendingCreate {
   account: string | null
   operation: string | null
   observed: boolean
+  counted?: boolean
+}
+
+interface AccountPolicy {
+  account: string
+  createTimes: number[]
+  refusal: PersistedRefusal | null
+  blockedAt: string | null
 }
 
 export interface PersistedState {
   version: 1
+  /** Account fingerprint of the runtime and its outstanding cleanup work. */
+  ownerAccount?: string
   runtime: PersistedRuntime | null
   job: PersistedJob | null
   /** Names of runtimes this installation asked Colab to create and has not seen deleted. */
   knownRuntimes: string[]
   pendingCreate: PendingCreate | null
   /** Reconciled missing requests still checked for exceptionally late allocations. */
-  lateCreates: { name: string; account: string | null; until: number }[]
+  lateCreates: { name: string; account: string | null; until: number; counted?: boolean }[]
   /** Epoch ms of recent creations, for pacing. */
   createTimes: number[]
   refusal: PersistedRefusal | null
@@ -62,6 +73,7 @@ export interface PersistedState {
    * address itself), so they survive signing out and in again with the same account.
    */
   cooldownAccount: string | null
+  otherAccounts?: AccountPolicy[]
 }
 
 export function emptyState(): PersistedState {
@@ -78,6 +90,32 @@ function asNumber(value: unknown, fallback = 0): number {
 
 const REFUSAL_KINDS: readonly RefusalKind[] = ['quota', 'capacity', 'rate-limit', 'runtimes-in-use']
 
+function parsePolicy(value: Record<string, unknown>): Omit<AccountPolicy, 'account'> {
+  const createTimes = Array.isArray(value.createTimes)
+    ? value.createTimes.filter((time): time is number => typeof time === 'number' && Number.isFinite(time)) : []
+  const raw = value.refusal
+  const kind = isRecord(raw) && REFUSAL_KINDS.find(entry => entry === raw.kind)
+  const refusal = kind ? { at: asNumber(raw.at), kind, retryAt: asNumber(raw.retryAt), attempt: Math.max(1, asNumber(raw.attempt, 1)) } : null
+  return { createTimes, refusal, blockedAt: typeof value.blockedAt === 'string' ? value.blockedAt : null }
+}
+
+/** Keep the current account in the v1 fields. A missing identity never shortens a wait. */
+export function selectAccountPolicy(state: PersistedState, account: string | null, now: number, windowMs: number): void {
+  if (!account || account === state.cooldownAccount) return
+  if (state.cooldownAccount) {
+    const records = [...(state.otherAccounts ?? []), {
+      account: state.cooldownAccount, createTimes: state.createTimes, refusal: state.refusal, blockedAt: state.blockedAt
+    }]
+    const current = records.find(entry => entry.account === account)
+    state.createTimes = current?.createTimes ?? []
+    state.refusal = current?.refusal ?? null
+    state.blockedAt = current?.blockedAt ?? null
+    state.otherAccounts = records.filter(entry => entry.account !== account &&
+      (entry.blockedAt || (entry.refusal && entry.refusal.retryAt > now) || entry.createTimes.some(time => now - time < windowMs)))
+  }
+  state.cooldownAccount = account
+}
+
 export function parseState(serialized: string | null): PersistedState {
   const state = emptyState()
   if (!serialized) {
@@ -92,6 +130,7 @@ export function parseState(serialized: string | null): PersistedState {
   if (!isRecord(value) || value.version !== 1) {
     return state
   }
+  if (typeof value.ownerAccount === 'string') state.ownerAccount = value.ownerAccount
   if (isRecord(value.runtime) && typeof value.runtime.name === 'string') {
     const spec = parseSpecKey(value.runtime.spec)
     if (spec) {
@@ -108,6 +147,7 @@ export function parseState(serialized: string | null): PersistedState {
   if (isRecord(value.job) && typeof value.job.jobId === 'string') {
     state.job = {
       jobId: value.job.jobId,
+      ...(value.job.awaitingReauth === true ? { awaitingReauth: true } : {}),
       logOffset: Math.max(0, asNumber(value.job.logOffset)),
       esrOffset: Math.max(0, asNumber(value.job.esrOffset)),
       startedAt: typeof value.job.startedAt === 'string' ? value.job.startedAt : new Date(0).toISOString(),
@@ -127,6 +167,7 @@ export function parseState(serialized: string | null): PersistedState {
       ...(typeof pending.attempt === 'number' ? { attempt: Math.max(1, pending.attempt) } : {}),
       account: typeof pending.account === 'string' ? pending.account : null,
       operation: typeof pending.operation === 'string' && /^operations\/[\w.-]+$/.test(pending.operation) ? pending.operation : null,
+      ...(pending.counted === true ? { counted: true } : {}),
       observed: pending.observed === true
     }
   }
@@ -135,22 +176,53 @@ export function parseState(serialized: string | null): PersistedState {
       if (isRecord(entry) && typeof entry.name === 'string' && /^runtimes\/nam-bot-[a-f0-9]{20}$/.test(entry.name)
         && state.knownRuntimes.includes(entry.name) && entry.name !== state.pendingCreate?.name && entry.name !== state.runtime?.name
         && typeof entry.until === 'number' && (entry.account === null || typeof entry.account === 'string')) {
-        state.lateCreates.push({ name: entry.name, account: entry.account, until: entry.until })
+        state.lateCreates.push({ name: entry.name, account: entry.account, until: entry.until, ...(entry.counted === true ? { counted: true } : {}) })
       }
     }
   }
-  if (Array.isArray(value.createTimes)) {
-    state.createTimes = value.createTimes.filter((time): time is number => typeof time === 'number' && Number.isFinite(time))
+  Object.assign(state, parsePolicy(value))
+  if (Array.isArray(value.otherAccounts)) {
+    state.otherAccounts = value.otherAccounts.flatMap(entry => isRecord(entry) && typeof entry.account === 'string' && /^[a-f0-9]{64}$/.test(entry.account)
+      ? [{ account: entry.account, ...parsePolicy(entry) }] : [])
   }
-  if (isRecord(value.refusal)) {
-    const kind = REFUSAL_KINDS.find((entry) => isRecord(value.refusal) && entry === value.refusal.kind)
-    if (kind) {
-      state.refusal = { at: asNumber(value.refusal.at), kind, retryAt: asNumber(value.refusal.retryAt), attempt: Math.max(1, asNumber(value.refusal.attempt, 1)) }
-    }
-  }
-  state.blockedAt = typeof value.blockedAt === 'string' ? value.blockedAt : null
   state.cooldownAccount = typeof value.cooldownAccount === 'string' ? value.cooldownAccount : null
   return state
+}
+
+/** Version 1 had one slot. Only the first slot carries account-wide pacing. */
+export function parsePool(serialized: string | null): [PersistedState, PersistedState] {
+  let value: unknown
+  try {
+    value = serialized ? JSON.parse(serialized) : null
+  } catch {
+    return [emptyState(), emptyState()]
+  }
+  const slots: [PersistedState, PersistedState] = isRecord(value) && value.version === 2 && Array.isArray(value.slots)
+    ? [parseState(JSON.stringify(value.slots[0])), parseState(JSON.stringify(value.slots[1]))]
+    : [parseState(serialized), emptyState()]
+  // A duplicate or stale orphan entry may never authorize deletion of a sibling.
+  const reserved = new Set<string>()
+  for (const slot of slots) {
+    slot.knownRuntimes = slot.knownRuntimes.filter(name => /^runtimes\/nam-bot-[a-f0-9]{20}$/.test(name))
+    const saved = slot.runtime
+    if (saved && (!slot.knownRuntimes.includes(saved.name) || reserved.has(saved.name))) slot.runtime = null
+    if (!slot.runtime) slot.job = null
+    else reserved.add(slot.runtime.name)
+  }
+  for (const slot of slots) {
+    if (slot.pendingCreate && reserved.has(slot.pendingCreate.name)) slot.pendingCreate = null
+    if (slot.pendingCreate) reserved.add(slot.pendingCreate.name)
+  }
+  for (const slot of slots) {
+    slot.knownRuntimes = slot.knownRuntimes.filter(name => {
+      if (name === slot.runtime?.name || name === slot.pendingCreate?.name) return true
+      if (reserved.has(name)) return false
+      reserved.add(name)
+      return true
+    })
+    slot.lateCreates = slot.lateCreates.filter(entry => slot.knownRuntimes.includes(entry.name))
+  }
+  return slots
 }
 
 /** Where a job's files live on the runtime. Contents-API paths (no leading slash). */

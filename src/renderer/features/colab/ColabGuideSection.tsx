@@ -1,8 +1,9 @@
 import type { JSX } from 'react'
 
+import { COLAB_RESOURCES_URL } from '../../../shared/colab-links'
 import { useColabStore } from '../../state/colab-store'
 import type { ColabAuthState } from '../../state/colab-api'
-import { BOTH_TRAINING_HINT, getColabTierLabel, getTierStatement } from './colab-presentation'
+import { getColabTierLabel, getTierStatement } from './colab-presentation'
 
 function getGuideStatus(available: boolean, authState: ColabAuthState): string {
   if (!available) return 'This build of NAM-BOT cannot connect to Google Colab.'
@@ -20,35 +21,38 @@ export default function ColabGuideSection(): JSX.Element {
   const authState = useColabStore((state) => state.authState)
 
   return (
-    <div className="guide-content">
+    <div className="guide-content ui-text-body">
       <p>
-        Google Colab lends out GPUs, including free ones when it has them. NAM-BOT signs in to your Google account, gets a GPU, uploads your audio, trains,
-        downloads the model and gives the GPU back. You never need to open Colab yourself.
+        Use a Google GPU without setting up Python on this computer. NAM-BOT uploads your audio to Google,
+        runs the training and downloads your model. Paid plans may use compute units.
       </p>
-      <p><strong>{getGuideStatus(available, authState)}</strong></p>
+      <p className="guide-note"><strong>Google account:</strong> {getGuideStatus(available, authState)}</p>
 
       <h3 className="guide-step-title">1. Sign in with Google</h3>
       <p>Open <strong>Settings &gt; Google Colab</strong>, choose <strong>Sign in with Google</strong>, approve in your browser, then return to NAM-BOT.</p>
 
       <h3 className="guide-step-title">2. Choose where the queue trains</h3>
-      <p>Choose <strong>Training location</strong> in Settings or the bottom bar. The change applies to waiting and new jobs. Running jobs finish where they started.</p>
-      <p><strong>Both:</strong> {BOTH_TRAINING_HINT}</p>
+      <p>In Settings or the status bar, open <strong>Training location</strong> and choose <strong>Google Colab</strong>.
+        The change applies to waiting and new jobs. Running jobs finish where they started.</p>
+      <p>Choose <strong>Both</strong> to run separate jobs in parallel. Each job runs once, on the next available device.</p>
 
       <h3 className="guide-step-title">3. Create a job</h3>
-      <p>In <strong>Jobs</strong>, choose <strong>New Job</strong>. Save and queue it as usual. Colab runs upload audio to Google and may use paid compute units.</p>
+      <p>In <strong>Jobs</strong>, choose <strong>New Job</strong>. Match the input signal to your recording, select a preset, then choose <strong>Save Job</strong> and <strong>Queue</strong>.</p>
 
-      <h3 className="guide-step-title">4. Let NAM-BOT wait for you</h3>
+      <h3 className="guide-step-title">4. Monitor training</h3>
       <p>
         If Google has no free GPU, the job card says why and counts down to the next try. NAM-BOT reconnects by itself if the connection drops.
         Keep NAM-BOT open and the computer awake until the job finishes.
       </p>
 
-      <h3 className="guide-step-title">5. Collect the model</h3>
-      <p>The finished job card has the same model and folder links as a local run.</p>
+      <h3 className="guide-step-title">5. Find your model</h3>
+      <p>On the finished job card, choose <strong>Open Folder</strong> to find your <code>.nam</code> file.</p>
 
-      <h3 className="guide-step-title">What your plan gives</h3>
-      <p>{getTierStatement('free')}</p>
-      <p>Paid Colab plans: {getTierStatement('pro')}</p>
+      <h3 className="guide-step-title">Colab plans</h3>
+      <p><strong>Free:</strong> {getTierStatement('free')}</p>
+      <p><strong>Paid:</strong> {getTierStatement('pro')}{' '}
+        <a className="colab-link" href={COLAB_RESOURCES_URL} target="_blank" rel="noopener noreferrer">Check in Colab</a>
+        {' → Runtime → View resources. Use the same Google account as NAM-BOT.'}</p>
     </div>
   )
 }

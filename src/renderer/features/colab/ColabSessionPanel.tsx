@@ -1,6 +1,9 @@
 import type { JSX } from 'react'
 
 import { useColabStore } from '../../state/colab-store'
+import type { ColabSessionStatus } from '../../state/colab-api'
+import { colabSessions } from './colab-sessions'
+import ColabComputeHelp from './ColabComputeHelp'
 import ColabGuidanceCard from './ColabGuidanceCard'
 import {
   formatElapsedSince,
@@ -8,6 +11,7 @@ import {
   formatWarmRemaining,
   getColabPhaseLabel,
   getColabPhaseTone,
+  getColabStatusDetail,
   getColabStatusMessage,
   needsReauth
 } from './colab-presentation'
@@ -24,40 +28,51 @@ interface ColabSessionPanelProps {
  */
 export default function ColabSessionPanel({ shownJobIds }: ColabSessionPanelProps): JSX.Element | null {
   const available = useColabStore((state) => state.available)
-  const authState = useColabStore((state) => state.authState)
   const status = useColabStore((state) => state.status)
+  const expired = useColabStore(state => needsReauth(state.authState))
+  if (!available) return null
+  const shown = colabSessions(status).filter(session => (session.phase !== 'idle' || session.guidance?.severity === 'error') &&
+    !(session.jobId && shownJobIds.includes(session.jobId)))
+  if (expired && !shown.length) shown.push(status)
+  return <>{shown.map((session, index) => <SessionNotice key={session.runtime?.id ?? session.jobId ?? index}
+    status={session} expired={expired && !index} number={shown.length > 1 ? index + 1 : undefined} />)}</>
+}
+
+function SessionNotice({ status, expired, number }: {
+  status: ColabSessionStatus
+  expired: boolean
+  number?: number
+}): JSX.Element {
+  const authState = useColabStore((state) => state.authState)
   const isSignInPending = useColabStore((state) => state.isSignInPending)
-  const isReleasing = useColabStore((state) => state.isReleasing)
+  const isReleasing = useColabStore(state => state.releasingRuntimeIds.includes(status.runtime?.id ?? ''))
   const actionError = useColabStore((state) => state.actionError)
   const signIn = useColabStore((state) => state.signIn)
   const cancelSignIn = useColabStore((state) => state.cancelSignIn)
   const releaseRuntime = useColabStore((state) => state.releaseRuntime)
 
-  const expired = needsReauth(authState)
-  const sessionShownOnCard = status.jobId !== null && shownJobIds.includes(status.jobId)
-  // A blocking problem is shown even when no GPU or job is involved any more.
   const blocked = status.guidance?.severity === 'error'
-  const showSession = (status.phase !== 'idle' || blocked) && !sessionShownOnCard
-  const nowMs = useNow(showSession && Boolean(status.nextRetryAt || status.warmUntil || status.runtime))
-
-  if (!available || (!expired && !showSession)) {
-    return null
-  }
+  const nowMs = useNow(Boolean(status.nextRetryAt || status.warmUntil || status.runtime))
 
   const signingIn = isSignInPending || authState.status === 'signing-in'
   const retry = formatNextRetry(status.nextRetryAt, nowMs)
   const warm = status.phase === 'keeping-warm' ? formatWarmRemaining(status.warmUntil, nowMs) : null
   const elapsed = formatElapsedSince(status.runtime?.startedAt, nowMs)
-  const canRelease = status.runtime !== null && (status.phase === 'keeping-warm' || status.phase === 'error')
+  const releaseId = !status.jobId && (status.phase === 'keeping-warm' || status.phase === 'error') && status.runtime?.id
+  const detail = expired ? 'Sign in with Google again to keep training on Colab.'
+    : getColabStatusDetail(status.phase, getColabStatusMessage(status), status.runtime?.gpu)
 
   return (
     <section className="colab-session-panel" aria-label="Google Colab session">
       <div className="colab-session-header">
         <div className="colab-status-line">
-          <span className="meta-label">Google Colab</span>
-          <span className={`colab-phase colab-tone-${expired ? 'error' : blocked ? 'error' : getColabPhaseTone(status.phase)}`}>
-            {expired ? 'Sign-in expired' : blocked ? 'Needs attention' : getColabPhaseLabel(status.phase)}
-          </span>
+          <span className="meta-label">Google Colab{number ? ` ${number}` : ''}</span>
+          <div className="colab-phase-group">
+            <span className={`colab-phase colab-tone-${expired ? 'error' : blocked ? 'error' : getColabPhaseTone(status.phase)}`}>
+              {expired ? 'Sign-in expired' : blocked ? 'Needs attention' : getColabPhaseLabel(status.phase)}
+            </span>
+            {status.runtime && <ColabComputeHelp free={status.guidance?.code === 'free-tier-tips'} />}
+          </div>
           {status.runtime && <span>{status.runtime.gpu} GPU{elapsed ? `, ${elapsed}` : ''}</span>}
           {retry && <span className="colab-countdown">{retry}</span>}
           {warm && <span className="colab-countdown">{warm}</span>}
@@ -71,18 +86,16 @@ export default function ColabSessionPanel({ shownJobIds }: ColabSessionPanelProp
           {expired && signingIn && (
             <button type="button" className="btn btn-sm btn-secondary" onClick={() => void cancelSignIn()}>Cancel</button>
           )}
-          {canRelease && (
+          {releaseId && (
             <button type="button" className="btn btn-sm btn-secondary" disabled={isReleasing}
-              title="Give the Google GPU back now. The next Colab job asks for a new one."
-              onClick={() => void releaseRuntime()}>
+              title="Release this idle GPU now. Other Colab sessions keep running."
+              onClick={() => void releaseRuntime(releaseId)}>
               {isReleasing ? 'Releasing' : 'Release Now'}
             </button>
           )}
         </div>
       </div>
-      <p className="colab-status-message">
-        {expired ? 'Sign in with Google again to keep training on Colab.' : getColabStatusMessage(status)}
-      </p>
+      {detail && <p className="colab-status-message">{detail}</p>}
       {status.guidance && <ColabGuidanceCard guidance={status.guidance} />}
       {actionError && <p role="alert" className="operation-error">{actionError}</p>}
     </section>
