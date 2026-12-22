@@ -311,7 +311,7 @@ export class ColabSessionEngine implements ColabTrainingService {
   private warmTimer: unknown = null
   private healthTimer: unknown = null
   private warmStartedAt = 0
-  private warmIsReattachGrace = false
+  private warmMode: 'handoff' | 'extended' | 'reattach' | null = null
   private leftoverTimer: unknown = null
   private leftoverFailures = 0
   /** A second look at the saved runtime joins the one in flight instead of attaching twice. */
@@ -475,7 +475,7 @@ export class ColabSessionEngine implements ColabTrainingService {
     for (const wake of [...this.wakers]) {
       wake()
     }
-    if (this.warmTimer !== null && !this.warmIsReattachGrace && !this.active && this.session && !this.persisted.job) {
+    if (this.warmTimer !== null && this.warmMode !== 'reattach' && !this.active && this.session && !this.persisted.job) {
       this.armKeepWarm(this.warmStartedAt)
     }
   }
@@ -1192,12 +1192,17 @@ export class ColabSessionEngine implements ColabTrainingService {
   // Idle runtime: keep warm, health check, release
   // -------------------------------------------------------------------------------------
 
+  /** A job can already be idle here while its promise is still settling in the pool. */
+  hasWarmPriority(): boolean {
+    return !!this.active || !!this.persisted.job || this.warmMode === 'extended'
+  }
+
   private clearIdleTimers(): void {
     if (this.warmTimer !== null) this.clock.clearTimeout(this.warmTimer)
     if (this.healthTimer !== null) this.clock.clearTimeout(this.healthTimer)
     this.warmTimer = null
     this.healthTimer = null
-    this.warmIsReattachGrace = false
+    this.warmMode = null
   }
 
   private armKeepWarm(startedAt: number, guidance: ColabGuidance | null = null): void {
@@ -1206,6 +1211,7 @@ export class ColabSessionEngine implements ColabTrainingService {
     const until = startedAt + (minutes > 0 ? minutes * 60_000 : this.timings.releaseGraceMs)
     const now = this.clock.now()
     this.warmStartedAt = startedAt
+    this.warmMode = minutes > 0 ? 'extended' : 'handoff'
     this.setView({
       phase: 'keeping-warm',
       jobId: null,
@@ -1255,7 +1261,7 @@ export class ColabSessionEngine implements ColabTrainingService {
   private startReattachGrace(): void {
     this.clearIdleTimers()
     const until = this.clock.now() + this.timings.reattachGraceMs
-    this.warmIsReattachGrace = true
+    this.warmMode = 'reattach'
     this.setView({
       phase: 'keeping-warm',
       jobId: this.persisted.job?.jobId ?? null,
@@ -1270,7 +1276,7 @@ export class ColabSessionEngine implements ColabTrainingService {
     if (this.persisted.job?.awaitingReauth) return
     this.warmTimer = this.clock.setTimeout(() => {
       this.warmTimer = null
-      this.warmIsReattachGrace = false
+      this.warmMode = null
       void this.abandonSavedJob()
     }, this.timings.reattachGraceMs)
   }

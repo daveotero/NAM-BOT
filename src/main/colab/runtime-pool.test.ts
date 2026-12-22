@@ -37,6 +37,109 @@ async function twoRunning(): Promise<Simulation & { runs: ReturnType<Simulation[
   return { ...h, runs: [first, second] }
 }
 
+describe('paid GPU handoff', () => {
+  it('keeps one GPU ready for the next job when slot 0 finishes ten seconds before slot 1', async () => {
+    const { clock, engine, world, runs, start } = await twoRunning()
+    await clock.runUntil(Promise.all(runs.map(run => run.promise)))
+    await clock.advance(31_000)
+    expect(world.aliveRuntimes()).toHaveLength(1)
+    expect((await clock.runUntil(start('next').promise)).outcome).toBe('completed')
+    expect(world.createdCount()).toBe(2)
+    expect(world.cells.filter(cell => cell.kind === 'install')).toHaveLength(2)
+    await engine.dispose()
+  })
+
+  it.each([[0, 1], [1, 1], [0, 40_000], [1, 40_000]])(
+    'releases slot %i after grace and retains the GPU finishing %i ms later until expiry', async (first, gap) => {
+      const { clock, engine, world, start } = simulation()
+      // Delay only A's training cell to let B finish first on the same two runtimes.
+      if (first === 1) world.beforeTrainingOpen = async (): Promise<void> => {
+        world.beforeTrainingOpen = undefined
+        await new Promise<void>(resolve => clock.setTimeout(resolve, 2 * gap))
+      }
+      const a = start('a')
+      await clock.advance(gap)
+      const runs = [a, start('b')]
+      const last = 1 - first
+      const early = await clock.runUntil(runs[first].promise)
+      expect(early.outcome).toBe('completed')
+      const releaseAt = Date.parse(early.finishedAt) + 30_000
+      expect(engine.getStatus().sessions?.[first].warmUntil).toBe(new Date(releaseAt).toISOString())
+      await clock.advance(releaseAt - clock.now() - 1)
+      expect(world.deleted).toEqual([])
+      await clock.advance(1)
+      expect(world.deleted).toEqual([world.createRequests[first].name])
+      const late = await clock.runUntil(runs[last].promise)
+      expect(late.outcome).toBe('completed')
+      expect(Date.parse(late.finishedAt) - Date.parse(early.finishedAt)).toBe(gap)
+      const expiry = Date.parse(late.finishedAt) + 10 * 60_000
+      expect(engine.getStatus().sessions?.[last].warmUntil).toBe(new Date(expiry).toISOString())
+      await clock.advance(expiry - clock.now() - 1)
+      expect(world.aliveRuntimes().map(runtime => runtime.name)).toEqual([world.createRequests[last].name])
+      await clock.advance(1)
+      expect(world.aliveRuntimes()).toHaveLength(0)
+      expect(world.heldSocketCount()).toBe(0)
+      await engine.dispose()
+    })
+
+  it('preserves both idle start times when the paid wait changes during handoff', async () => {
+    const { clock, engine, world, runs, settings } = await twoRunning()
+    const [a, b] = await clock.runUntil(Promise.all(runs.map(run => run.promise)))
+    await clock.advance(5_000)
+    engine.updateSettings({ ...settings, keepWarmMinutes: 2 })
+    const deadlines = [Date.parse(a.finishedAt) + 30_000, Date.parse(b.finishedAt) + 120_000]
+    expect(engine.getStatus().sessions?.map(slot => Date.parse(slot.warmUntil ?? ''))).toEqual(deadlines)
+    await clock.advance(deadlines[0] - clock.now())
+    expect(world.deleted).toEqual([world.createRequests[0].name])
+    await clock.advance(deadlines[1] - clock.now())
+    expect(world.aliveRuntimes()).toHaveLength(0)
+    await engine.dispose()
+  })
+
+  it('reuses the retained GPU during handoff without extending the spare’s deadline', async () => {
+    const { clock, engine, world, runs, start } = await twoRunning()
+    const [a] = await clock.runUntil(Promise.all(runs.map(run => run.promise)))
+    const next = start('next')
+    await clock.advance(Date.parse(a.finishedAt) + 30_000 - clock.now())
+    expect(world.deleted).toEqual([world.createRequests[0].name])
+    expect(engine.getStatus().sessions?.[1].jobId).toBe('next')
+    expect((await clock.runUntil(next.promise)).outcome).toBe('completed')
+    expect(world.createdCount()).toBe(2)
+    await engine.dispose()
+  })
+
+  it.each([0, 10])('handles both stops settling together with a %i minute wait', async keepWarmMinutes => {
+    const { clock, engine, world, settings, runs } = await twoRunning()
+    engine.updateSettings({ ...settings, keepWarmMinutes })
+    await Promise.all([engine.cancelJob('a'), engine.cancelJob('b')])
+    await Promise.all(runs.map(run => run.promise))
+    await clock.advance(29_999)
+    expect(world.deleted).toHaveLength(0)
+    await clock.advance(1)
+    expect(world.aliveRuntimes()).toHaveLength(keepWarmMinutes ? 1 : 0)
+    await engine.dispose()
+  })
+
+  it('keeps the reattachment deadline separate from idle timers after restart', async () => {
+    const { engine, settings, world, clock, tokenStore, stateStore, root, runs } = await twoRunning()
+    engine.updateSettings({ ...settings, releaseOnQuit: false })
+    await engine.dispose()
+    await Promise.all(runs.map(run => run.promise))
+    const next = createHarness({ pool: true, settings, world, clock, tokenStore, stateStore, root })
+    expect(await next.engine.getResumableJobs()).toEqual(['a', 'b'])
+    const reattachUntil = new Date(clock.now() + 5 * 60_000).toISOString()
+    await next.engine.cancelJob('a')
+    next.engine.updateSettings({ ...settings, keepWarmMinutes: 2 })
+    await clock.advance(30_000)
+    expect(world.deleted).toEqual([world.createRequests[0].name])
+    expect(next.engine.getStatus().sessions?.[1]).toMatchObject({ jobId: 'b', warmUntil: reattachUntil })
+    const restored = next.start('b', { resumePending: true, reattachOnly: true })
+    expect((await clock.runUntil(restored.promise)).outcome).toBe('completed')
+    expect(world.cells.filter(cell => cell.kind === 'training')).toHaveLength(2)
+    await next.engine.dispose()
+  })
+})
+
 describe('paid runtime recovery barriers', () => {
   it('requires proof of kernel deletion before a busy GPU can be reused', async () => {
     const { world, clock, engine, runs, start } = await twoRunning()

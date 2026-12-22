@@ -52,10 +52,8 @@ export class ColabRuntimePool implements ColabTrainingService {
           switchingAccount: () => this.switching,
           hasOtherRuntime: () => Boolean(this.slots[1 - index].state.runtime),
           deferAllocation: () => this.deferAllocation(index),
-          // Once two runtimes exist the first one to finish gets only the
-          // normal queue handoff grace. Never keep two paid GPUs warm.
-          spare: () => this.slots.some(slot => slot.state !== state &&
-            (!!slot.jobId || !!slot.state.job || (!!slot.state.runtime && index === 1)))
+          // A sibling in handoff grace leaves the extended wait to the last GPU to finish.
+          spare: () => this.slots[1 - index].engine.hasWarmPriority()
         }
       })
       engine.onStatus(() => this.publish())
@@ -125,8 +123,9 @@ export class ColabRuntimePool implements ColabTrainingService {
     const free = owned.filter(slot => !slot.jobId && !slot.releasing && slot.engine.getStatus().phase !== 'releasing')
     if (busy.length && (!busy.every(slot => slot.state.runtime) ||
       effectiveColabLimit(this.settings, this.getAuthState()) !== 2)) return
-    const ready = free.find(slot => slot.state.runtime && !slot.engine.hasUnconfirmedRelease())
-    if (ready) return ready
+    // Reuse the retained GPU first so the spare still expires on its original deadline.
+    const ready = free.filter(slot => slot.state.runtime && !slot.engine.hasUnconfirmedRelease())
+    if (ready.length) return ready.find(slot => slot.engine.hasWarmPriority()) ?? ready[0]
     if (owned.some(slot => slot.state.pendingCreate || slot.engine.hasUnconfirmedRelease() || slot.releasing)) return
     if (owned.some(slot => slot.state.runtime && !slot.jobId)) return
     if (busy.length && !this.extraAllowed()) return
