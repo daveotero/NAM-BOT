@@ -1099,14 +1099,21 @@ test('job audio drops use disk paths, protect the default signal and edit only t
   await expect(output).toHaveValue(dry)
   await expect(page.getByRole('alert')).toHaveCount(0)
   // Exercise Chromium's file-drop path and hit testing, without touching the desktop pointer.
-  await output.scrollIntoViewIfNeeded()
-  const bounds = await output.boundingBox()
-  if (!bounds) throw new Error('Missing output field')
+  // After the zoom change the sticky section tabs can cover an in-view field's center.
+  await output.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+  await waitForPropertyScroll()
+  const { x, y } = await output.evaluate(el => {
+    const bounds = el.getBoundingClientRect()
+    const x = bounds.left + bounds.width / 2
+    const y = bounds.top + bounds.height / 2
+    if (document.elementFromPoint(x, y) !== el) throw new Error('Output field drop target is obscured')
+    return { x, y }
+  })
   const cdp = await page.context().newCDPSession(page)
   try {
     for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
       await cdp.send('Input.dispatchDragEvent', {
-        type, x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2,
+        type, x, y,
         data: { files: [capture], items: [], dragOperationsMask: 1 }
       })
     }
