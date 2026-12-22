@@ -29,7 +29,7 @@ The strip below the Jobs toolbar counts each section. Select a section to scroll
 
 Jobs that train on this computer run one at a time. The **lowest visible queued job runs next**. Drafts follow the same order: **Queue All** submits them from bottom to top. Drag drafts or waiting queue entries to change their order. Preparing or active runs cannot be reordered.
 
-With **Both**, one Colab job and one local job can train at the same time. See [Train on Google Colab](#train-on-google-colab).
+With **Both**, one local job can train alongside one or two Colab jobs. See [Train on Google Colab](#train-on-google-colab).
 
 **Queue All** skips drafts missing a name, audio paths, or output folder and reports how many it skipped. It checks the selected drafts' training requirements before adding them, so an incompatible A2 preset does not leave half a batch queued. **Unqueue All** returns waiting jobs to editable drafts.
 
@@ -53,7 +53,9 @@ Run cards and the status bar show the actual location and device when known, inc
 
 ### How Colab jobs take turns
 
-**Both** lets NAM-BOT train two independent jobs concurrently, one here and one on Colab. Each job runs in one location. **Queue** and **Queue All** ask you to confirm that audio may be uploaded to Google and paid compute units may be used. After a new sign-in, select the location again to approve waiting jobs for that sign-in.
+**Both** runs one local job alongside one Colab job by default. Eligible paid accounts can [opt into a second Colab GPU](colab-training.md#two-simultaneous-colab-jobs-experimental), for up to three independent jobs. Each job runs in one location. **Queue** and **Queue All** ask you to confirm that audio may be uploaded to Google and paid compute units may be used. After a new sign-in, select the location again to approve waiting jobs for that sign-in.
+
+The confirmation counts both assigned GPUs, including two of the same model. It shows an unknown total if either hourly rate is missing. A possible additional GPU is priced separately.
 
 When both locations are idle, this computer gets the first compatible job. If local NAM is missing or incompatible, Colab can still take the job. Each location takes the next eligible job when it finishes. A job waiting for its first GPU can move here once NAM-BOT confirms the request is clear. Once assigned a GPU, a job stays on Colab through reconnects and restarts.
 
@@ -61,7 +63,7 @@ Two copies of a capture can share a name and output root. Each run has a separat
 
 | Situation | What happens |
 | --- | --- |
-| Several Colab jobs are queued | They train back to back, in queue order, on the same Colab GPU. |
+| Several Colab jobs are queued | The next available GPU takes the next eligible job in queue order. If Google refuses a second GPU, the first continues working through the queue. |
 | You switch from **Both** to one location | Active jobs finish. Only the selected location takes new work. |
 | Colab has no GPU to give | The job stays in **Queue** and shows that it is waiting, with the time of the next try when Colab gives one. NAM-BOT keeps trying. Local jobs behind it train in the meantime; Colab jobs behind it wait their turn. |
 | A waiting job is no longer wanted on Colab | **Unqueue** returns it to Drafts. Even if the previous job is still stopping, the removed job cannot start uploading. NAM-BOT checks for and releases a GPU that arrives late. |
@@ -101,11 +103,17 @@ If a Colab copy would use the same filename as a concurrent local run in the sam
 
 ### Stopping a Colab job
 
-**Stop** offers the same choices. **Discard & stop** ends the run on Colab; if Colab does not confirm within 30 seconds, NAM-BOT ends the run anyway and moves on. Nothing runs on this computer for a Colab job, so **Force Stop** ends it at once and never pauses the queue. Releasing the Colab GPU from Settings while a job trains stops that job and marks it canceled with the reason.
+Use **Stop** on the job’s card in Jobs or Dashboard. **Discard & stop** requests cancellation for that job only. If it’s still stopping after 30 seconds, NAM-BOT marks it canceled. **Force Stop** marks it canceled immediately without waiting for Colab to confirm. Other jobs keep running.
+
+If you’re offline or Colab can’t confirm the stop, the trainer may still be running and using compute units. NAM-BOT withholds that GPU from reuse and retries release. Check **Runtime → Manage sessions** in Colab with the same Google account.
+
+**Release Now** appears beside an idle GPU in Jobs or Dashboard. It requests release of that GPU only.
 
 ## Audio and latency
 
-You can type or paste audio paths, or use **Browse**. NAM-BOT accepts WAV, MP3, FLAC, AIFF, and AIF files in its pickers and drag-and-drop workflow; decoding depends on your NAM environment.
+Drag one recording from File Explorer or Finder onto **Output Audio**, use **Browse**, or type or paste a path. For a different training signal, select **Custom** first, then drop one file onto **Input Audio**. Dropping on a field edits the open job. It leaves the bundled **Default** signal alone and creates no additional drafts. A rejected drop leaves the previous path in place.
+
+NAM-BOT accepts WAV, MP3, FLAC, AIFF, and AIF files in its pickers and drag-and-drop workflow; decoding depends on your NAM environment.
 
 **Default** input uses the bundled NAM V3 signal. **Save Default to Disk** exports a copy for making captures. **Custom** lets you select another original training signal. A custom file can still be a recognized NAM signal, such as V2, but the custom data split differs from the bundled V3 split. See [custom input splits](#custom-input-splits) before using a signal with its own validation layout.
 
@@ -278,7 +286,7 @@ The ESR is the best reported checkpoint value when the dialog opens, rounded to 
 | Choice | Result |
 | --- | --- |
 | Save & stop | Exports the best validated model to your chosen destination, then requests a clean finish and normal final export. A successful run reports Finished early · model saved. Canceling the picker or an export failure leaves training running. |
-| Discard & stop | Ends training immediately without requesting a new export. Existing snapshots, checkpoints, logs, and history remain. |
+| Discard & stop | Requests an immediate stop without a new export. Existing snapshots, checkpoints, logs, and history remain. See [Stopping a Colab job](#stopping-a-colab-job) for remote confirmation. |
 | Keep training | Closes the dialog and continues the run. |
 
 Save Snapshot and Save & stop are unavailable before a checkpoint is exportable or while another export is pending. Expert `min_epochs` or `min_steps` settings can delay a clean finish. Use **Force Stop** if a waiting stop cannot finish; see [recovery](#recover-and-repeat-work) if termination is not confirmed.
@@ -287,7 +295,7 @@ Save Snapshot and Save & stop are unavailable before a checkpoint is exportable 
 
 ## Create batches and reuse a setup
 
-**Add audio files** and drag-and-drop use the same workflow. One capture creates a saved draft and immediately opens **Edit Job** for review. **Save Job** saves your changes; closing the editor leaves the original draft available. Queue it from Drafts when ready. Multiple captures open the batch editor so you can review shared choices before creating drafts. Fresh imports use your selected default preset and remembered input, output-folder, naming, report, and capture preferences. Model output explanations are available by hovering the labels and options.
+**Add audio files** and dropping files on the Jobs list use the same workflow. One capture creates a saved draft and immediately opens **Edit Job** for review. **Save Job** saves your changes; closing the editor leaves the original draft available. Queue it from Drafts when ready. Multiple captures open the batch editor so you can review shared choices before creating drafts. Fresh imports use your selected default preset and remembered input, output-folder, naming, report, and capture preferences. Model output explanations are available by hovering the labels and options.
 
 To reuse a particular setup, choose **Create Batch** on a draft or waiting job, or **Use as Template** on a finished run. Select the new captures, review the shared fields, and select **Create Batch**. Each result is an independent editable draft; nothing starts training yet.
 
@@ -309,7 +317,7 @@ Cancel and navigation prompts protect changed fields and selected batch files. A
 
 A2 jobs require NAM `0.13.0` or later. A confirmed older version blocks enqueue with upgrade guidance. When an A2 job starts and the version is not yet known this session, NAM-BOT reads it from the selected environment first. If it cannot, the job waits in Queue with **Diagnostics needed**. Open [Diagnostics](diagnostics.md) and run **Re-check All**. Confirming a compatible version resumes a diagnostics-blocked queue during the same uninterrupted session.
 
-After restarting NAM-BOT, waiting jobs remain paused until you select **Resume Queue**. A run that was active at the interruption is marked failed because its training process is no longer attached. Review its logs and any remaining process before starting another attempt.
+After restarting NAM-BOT, waiting jobs remain paused until you select **Resume Queue**. A local run that was active at the interruption is marked failed because its training process is no longer attached. Review its logs and any remaining process before starting another attempt.
 
 A Colab job is treated differently, because its trainer runs on Colab and can outlive the app:
 
@@ -320,14 +328,14 @@ A Colab job is treated differently, because its trainer runs on Colab and can ou
 | The job was training, and NAM-BOT crashed or Settings lets a training job carry on after quit, and the run is still alive on Colab | NAM-BOT reconnects to it by itself as soon as it has started and your Google sign-in is restored. You do not select Resume Queue. The run continues its log, chart, and elapsed time. |
 | The same, but Google cannot be reached when NAM-BOT starts | The job stays in Queue marked for reconnecting. NAM-BOT keeps looking for its GPU and reconnects by itself once it finds the run. |
 | The same, but Colab has taken the GPU back in the meantime | The job stays in Queue. If the sign-in changed or an older run has no upload permission, choose **Google Colab** or **Both** again and confirm before a fresh upload. **Resume Queue** restarts approved work. |
-| The job was training, and Settings releases the GPU on quit | The run is marked canceled: quitting stopped it. Use **Create Draft** to train it again. |
-| The GPU was assigned but training had not started yet (installing, uploading), and you quit | The run is marked canceled and the GPU was given back, whatever the quit setting: nothing was training yet. |
+| The job was training with release on quit enabled | NAM-BOT requested cancellation and marked the run canceled. If the stop was unconfirmed, check **Runtime → Manage sessions** in Colab before training again. |
+| The GPU was assigned but training had not started yet (installing, uploading), and you quit | NAM-BOT marked the run canceled and requested GPU release regardless of the quit setting. |
 | A stop had been requested | The run is marked canceled. |
 | The finished model was being finalized | The run is marked failed. Training had finished, so check the output folder for the model. |
 
-No Colab job is left showing as training after a restart unless NAM-BOT has reconnected to it. Reconnecting does not lift the restart pause for other waiting jobs: they still need **Resume Queue**. When the reconnected run was the only waiting job, the pause ends with it. Colab takes back a GPU that nobody is connected to after a short while, sooner on free accounts, so reopen NAM-BOT soon after a crash. Returning such a job to drafts or removing it from the queue stops its training on Colab at once. If the Google sign-in has expired, the run reconnects once you sign in again.
+No Colab job is left showing as training after a restart unless NAM-BOT has reconnected to it. Reconnecting does not lift the restart pause for other waiting jobs: they still need **Resume Queue**. When the reconnected run was the only waiting job, the pause ends with it. Colab takes back a GPU that nobody is connected to after a short while, sooner on free accounts, so reopen NAM-BOT soon after a crash. Returning such a job to drafts or removing it from the queue requests a stop immediately. If Google requires a new sign-in during verification, NAM-BOT keeps the original run queued for reconnection. Sign in with the same Google account.
 
-If Force Stop cannot confirm termination, the run becomes failed and the queue stays paused. A paused queue also holds back Colab jobs that have not started. Check Task Manager or Activity Monitor and confirm the previous trainer has stopped before resuming. Adding jobs or running Diagnostics does not bypass this pause.
+If **Force Stop** cannot confirm termination of a **local** trainer, the run becomes failed and the queue stays paused. A paused queue also holds back Colab jobs that have not started. Check Task Manager or Activity Monitor and confirm the previous trainer has stopped before resuming. Adding jobs or running Diagnostics does not bypass this pause.
 
 Use **Create Draft** on a finished, failed, or stopped run to review its settings and train again. This creates a new attempt; it does not resume a checkpoint. The preset-library caveat under [what queueing freezes](#what-queueing-freezes) applies.
 
@@ -336,7 +344,7 @@ Use **Create Draft** on a finished, failed, or stopped run to review its setting
 | Unsaved editor | Lost when the app closes unless saved as a draft. |
 | Saved drafts | Stored for the next session and kept editable. |
 | Waiting jobs | Stored with frozen recipes; require Resume Queue after restart. |
-| A Colab job in training | Canceled on quit when Settings releases the GPU on quit; otherwise NAM-BOT reconnects to it at the next start while Colab still has the run, and keeps it for Resume Queue when it does not. |
+| A Colab job in training | Marked canceled when release on quit is enabled. Otherwise NAM-BOT reconnects to a surviving run at the next start or keeps the job for Resume Queue if the run is gone. |
 | Finished history | Stored with available metrics, logs, and artifact links until cleared. |
 | Exported models, reports, checkpoints, and logs | Kept on disk when you Clear a history entry or Clear Finished. |
 | Lifetime training statistics | Kept when history is cleared; see [Dashboard](dashboard.md). |

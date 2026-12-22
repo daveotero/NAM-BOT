@@ -6,7 +6,7 @@ import { ColabAuthManager } from './auth-manager'
 import { ColabApiClient } from './colab-api'
 import { systemClock, TransportFactory } from './engine-types'
 import { JupyterRuntimeClient, RuntimeConnectionProvider } from './jupyter-transport'
-import { ColabSessionEngine } from './session-engine'
+import { ColabRuntimePool } from './runtime-pool'
 
 export { effectiveKeepWarmMinutes } from './session-policy'
 export { ColabSessionEngine } from './session-engine'
@@ -27,7 +27,7 @@ export function createColabTrainingService(deps: ColabTrainingServiceDeps): Cola
     }
     return new JupyterRuntimeClient(new RuntimeConnectionProvider(api, runtime.name, runtime.connectionInfo))
   }
-  return new ColabSessionEngine({
+  return new ColabRuntimePool({
     auth,
     api,
     createTransport,

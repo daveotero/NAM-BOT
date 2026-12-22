@@ -1,6 +1,6 @@
 # Set up NAM-BOT
 
-NAM-BOT needs a Conda environment containing Neural Amp Modeler and PyTorch. The desktop installer installs the app; the steps below prepare the Python environment that does the training. A2 presets require `neural-amp-modeler` 0.13.0 or newer.
+To train on this computer, NAM-BOT needs a Conda environment containing Neural Amp Modeler and PyTorch. The desktop installer installs the app; the steps below prepare the Python environment that does the training. A2 presets require `neural-amp-modeler` 0.13.0 or newer.
 
 - [Connect an existing NAM environment](#connect-an-existing-nam-environment)
 - [Create a new environment](#create-a-new-environment)
@@ -17,10 +17,10 @@ Development builds can also [train on a Google GPU](#train-on-google-colab-inste
 1. Install the desktop app (below).
 2. Open **Settings > Google Colab**, choose **Sign in with Google**, approve in your browser, and return to NAM-BOT.
 3. In Settings or the status bar, choose **Google Colab** under **Training location**. If local jobs are waiting, review the upload and compute unit warning before you confirm.
-4. In **Jobs**, create, save and queue a job. A free account sees a one-time notice about free GPU limits first.
+4. In **Jobs > New Job**, drop one recording onto **Output Audio** or choose **Browse**. Match the input signal, select a preset, then choose **Save Job** and **Queue**. A free account sees a one-time notice about free GPU limits first.
 5. Keep NAM-BOT open and the computer awake and online until the model is downloaded.
 
-The in-app **Setup Guide** has the same steps under **Train on Google Colab**. Read [Train on Google Colab](colab-training.md) first for what a free account can expect and what is uploaded to Google.
+The in-app **Setup Guide** has the same steps under **Train on Google Colab**. To see your balance, select **Check in Colab**, use the same Google account and choose **Runtime → View resources**. Read [Train on Google Colab](colab-training.md) first for what a free account can expect and what is uploaded to Google.
 
 ## Install the desktop app
 

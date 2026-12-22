@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useRef } from 'react'
+import { useEffect, useMemo, useState, useRef, type DragEvent as ReactDragEvent, type JSX } from 'react'
 import { normalizeStoppingPolicyForTraining } from '../../../shared/convergence'
 import TrainingModeFields from './TrainingModeFields'
 import { getDefaultStoppingPolicy, getStoredConvergenceMaxEpochs, persistStoppingPreference } from './training-mode-preferences'
@@ -28,7 +28,7 @@ import {
   type BatchTemplateSource,
   type BatchOutputFile
 } from '../../state/store'
-import { AUDIO_FILE_ACCEPT, isSupportedAudioFile } from '../../../shared/audio'
+import { AUDIO_EXTENSIONS, AUDIO_FILE_ACCEPT, isSupportedAudioFile } from '../../../shared/audio'
 import { canRouteTraining, getEffectiveJobEpochs, getEffectiveJobLatency } from '../../../shared/training'
 import { buildModelFilename } from '../../../shared/model-filename'
 import ConfirmDialog from '../../components/ConfirmDialog'
@@ -76,7 +76,7 @@ import RuntimeCard, { renderDisplayBadge } from './RuntimeCard'
 import StopTrainingDialog, { findStoppableRuntime } from './StopTrainingDialog'
 import ColabJobStatus from '../colab/ColabJobStatus'
 import ColabSessionPanel from '../colab/ColabSessionPanel'
-import { getUnitRateHint } from '../colab/colab-presentation'
+import { queueUsageNotice } from '../colab/colab-presentation'
 import { FREE_TIER_NOTICE_MESSAGE, FREE_TIER_NOTICE_TITLE, acknowledgeFreeTierNotice, needsFreeTierNotice } from '../colab/free-tier-notice'
 import { useColabStore } from '../../state/colab-store'
 import { handleCardToggleKeyDown, shouldIgnoreCardToggle } from '../../utils/card-toggle'
@@ -141,50 +141,96 @@ interface FilePickerRowProps {
   onChange: (val: string) => void
   placeholder?: string
   onBrowse: () => Promise<string | null>
+  audio?: boolean
   disabled?: boolean
-  id?: string
+  id: string
   error?: boolean
 }
 
-function FilePickerRow({ value, displayValue, onChange, placeholder, onBrowse, disabled, id, error }: FilePickerRowProps) {
-  const [browseError, setBrowseError] = useState<string | null>(null)
+function FilePickerRow({ value, displayValue, onChange, placeholder, onBrowse, audio, disabled, id, error }: FilePickerRowProps): JSX.Element {
+  const [pickerError, setPickerError] = useState<string | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const selectPath = (path: string): void => {
+    if (audio && !isSupportedAudioFile(path)) {
+      setPickerError(`Choose an audio file: ${AUDIO_EXTENSIONS.join(', ').toUpperCase()}.`)
+      return
+    }
+    setPickerError(null)
+    onChange(path)
+  }
+  const handleDragOver = (event: ReactDragEvent<HTMLDivElement>): void => {
+    if (!audio || !event.dataTransfer.types.includes('Files')) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = disabled ? 'none' : 'copy'
+    setDragging(!disabled)
+  }
+  const handleDrop = (event: ReactDragEvent<HTMLDivElement>): void => {
+    if (!audio) return
+    event.preventDefault()
+    event.stopPropagation()
+    setDragging(false)
+    if (disabled) return
+    const { files, items } = event.dataTransfer
+    if (files.length !== 1) {
+      setPickerError('Drop one audio file at a time.')
+      return
+    }
+    const item = Array.from(items).find(entry => entry.kind === 'file')
+    if (item?.webkitGetAsEntry()?.isDirectory) {
+      setPickerError('Drop one audio file instead of a folder.')
+      return
+    }
+    let path = ''
+    try {
+      path = window.namBot.jobs.getPathForFile(files[0])
+    } catch {
+      // The bridge rejects non-files and returns an empty path for virtual files.
+    }
+    if (!path) {
+      setPickerError('Couldn’t read the audio file path. Use Browse to choose a file on disk.')
+      return
+    }
+    selectPath(path)
+  }
   const handleBrowse = async (): Promise<void> => {
     try {
-      setBrowseError(null)
+      setPickerError(null)
       const picked = await onBrowse()
-      if (picked) onChange(picked)
+      if (picked) selectPath(picked)
     } catch (cause) {
-      setBrowseError(cause instanceof Error ? cause.message : String(cause))
+      setPickerError(cause instanceof Error ? cause.message : String(cause))
     }
   }
 
   return (
-    <div className="file-picker-row">
-      <input
-        id={id}
-        type="text"
-        className={`form-input${error ? ' input-error' : ''}`}
-        value={disabled ? displayValue ?? value : value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        disabled={disabled}
-        title={value}
-        style={{
-          ...(disabled ? { color: 'var(--text-steel)', cursor: 'not-allowed' } : {}),
-          ...(error ? { borderColor: 'var(--neon-magenta)' } : {})
+    <>
+      <div className={`file-picker-row${dragging ? ' file-picker-dragging' : ''}`}
+        onDragOver={handleDragOver}
+        onDragLeave={(event) => {
+          if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDragging(false)
         }}
-      />
-      <button
-        type="button"
-        className="btn btn-sm btn-secondary"
-        onClick={handleBrowse}
-        disabled={disabled}
-        style={{ flexShrink: 0 }}
-      >
-        Browse
-      </button>
-      {browseError && <span role="alert" style={{ color: 'var(--neon-magenta)' }}>{browseError}</span>}
-    </div>
+        onDrop={handleDrop}>
+        <input
+          id={id}
+          type="text"
+          className={`form-input${error ? ' input-error' : ''}`}
+          value={disabled ? displayValue ?? value : value}
+          onChange={(e) => {
+            setPickerError(null)
+            onChange(e.target.value)
+          }}
+          placeholder={placeholder}
+          disabled={disabled}
+          title={audio && !disabled ? value || 'Drop one audio file here or use Browse.' : value}
+          aria-describedby={pickerError ? `${id}-error` : undefined}
+        />
+        <button type="button" className="btn btn-sm btn-secondary" onClick={handleBrowse} disabled={disabled}>
+          Browse
+        </button>
+      </div>
+      {pickerError && <p id={`${id}-error`} role="alert" className="operation-error ui-text-body">{pickerError}</p>}
+    </>
   )
 }
 
@@ -746,13 +792,15 @@ export default function Jobs() {
       setQueueError('Connect to Google Colab before queuing, or choose This computer in Training location.')
       return true
     }
-    if (!count && !freeNotice) {
+    const unverified = account.tier === 'unknown'
+    if (!count && !freeNotice && !unverified) {
       proceed(account.signedInAt)
       return true
     }
-    const rate = count && account ? getUnitRateHint(gpuOptions, settings.preferredGpu, account.tier, status.runtime?.gpu) : null
+    const rate = queueUsageNotice(settings, authState, status, gpuOptions)
     setQueueNotice({
-      title: count ? `Allow Colab for ${count === 1 ? 'this job' : `${count} jobs`}?` : FREE_TIER_NOTICE_TITLE,
+      title: count ? `Allow Colab for ${count === 1 ? 'this job' : `${count} jobs`}?`
+        : unverified ? 'Train with an unverified Colab plan?' : FREE_TIER_NOTICE_TITLE,
       message: [
         count ? 'With Both, each job runs locally or on Colab. A Colab run uploads audio to Google and may use paid compute units.' : '',
         rate,
@@ -1412,6 +1460,21 @@ function JobEditor({
   )).length
   const isPackedSubmodelSelectionValid = !showPackedSubmodelSelector || selectedPackedSubmodelOptionCount > 0
 
+  useEffect(() => {
+    // Outside an audio picker, never let Chromium open a file or insert its URL into an editor field.
+    const preventFileDrop = (event: DragEvent): void => {
+      if (!event.dataTransfer?.types.includes('Files')) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'none'
+    }
+    window.addEventListener('dragover', preventFileDrop)
+    window.addEventListener('drop', preventFileDrop)
+    return () => {
+      window.removeEventListener('dragover', preventFileDrop)
+      window.removeEventListener('drop', preventFileDrop)
+    }
+  }, [])
+
   // Auto-sync output root dir when following the output-audio directory mode.
   useEffect(() => {
     if (outputRootMode === 'output-audio' && editedJob.outputAudioPath) {
@@ -1731,6 +1794,8 @@ function JobEditor({
                 </div>
 
                 <FilePickerRow
+                  key={inputMode}
+                  audio
                   id="input-audio-path"
                   value={editedJob.inputAudioPath}
                   displayValue={getBasename(editedJob.inputAudioPath)}
@@ -1763,6 +1828,7 @@ function JobEditor({
                   </div>
                 ) : (
                   <FilePickerRow
+                    audio
                     id="output-audio-path"
                     value={editedJob.outputAudioPath}
                     displayValue={getBasename(editedJob.outputAudioPath)}

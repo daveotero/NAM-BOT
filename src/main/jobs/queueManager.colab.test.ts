@@ -28,11 +28,15 @@ vi.mock('../backend/adapter', () => ({
   runNamFull: runNamFullMock
 }))
 
-import { createHarness, removeTestFolders } from '../colab/testing/harness'
+import { FakeClock, FakeColab } from '../colab/testing/fake-colab'
+import { ColabApiError } from '../colab/colab-api'
+import { createHarness, MemoryTokenStore, removeTestFolders, signedInTokens } from '../colab/testing/harness'
+import { parsePool } from '../colab/session-state'
 import { getColabSettings, resetColabRegistry, setColabService, setColabSettings } from '../persistence/colab-service-registry'
 import { defaultSettings } from '../types'
 import {
   DEFAULT_COLAB_SETTINGS,
+  effectiveColabLimit,
   type ColabAuthState,
   type ColabGpuOption,
   type ColabJobHandlers,
@@ -496,6 +500,330 @@ describe('live queue location', () => {
   })
 })
 
+describe('experimental parallel Colab queue with simulated kernels', () => {
+  function simulation(overrides: Partial<ColabSettings> = {}, offline = false) {
+    const clock = new FakeClock()
+    const world = new FakeColab(clock)
+    world.paidAccount()
+    world.offline = offline
+    const tokenStore = new MemoryTokenStore({ ...signedInTokens(clock),
+      account: { email: 'tester@example.test', tier: 'pro', signedInAt: consent } })
+    const settings: ColabSettings = { ...getColabSettings(), maxSimultaneousJobs: 2, parallelSignedInAt: consent, ...overrides }
+    const h = createHarness({ pool: true, clock, world, tokenStore, settings })
+    setColabSettings(settings)
+    setColabService(h.engine)
+    const manager = createQueueManager()
+    const enqueue = (...ids: string[]): void => {
+      manager.addManyToQueue(ids.map(id => buildJobSpec({
+        id, name: 'Same capture', trainingTarget: settings.trainingLocation,
+        inputAudioPath: h.request(id).job.inputAudioPath, outputAudioPath: h.request(id).job.outputAudioPath,
+        copyFinalModelToOutputAudioFolder: true
+      })), consent)
+    }
+    const update = (change: Partial<ColabSettings>): void => {
+      setColabSettings({ ...getColabSettings(), ...change })
+      h.engine.updateSettings(getColabSettings())
+    }
+    return { ...h, manager, enqueue, update }
+  }
+
+  it.each([1, 2] as const)('rechecks a saved two after offline startup and honors the chosen limit of %i for three jobs', async limit => {
+    const { manager, enqueue, engine, world, clock, update } = simulation({}, true)
+    await clock.flush()
+    await expect(engine.listGpuOptions()).rejects.toThrow('connection')
+    expect(engine.getAuthState()).toMatchObject({ account: { tier: 'unknown' } })
+    expect(getColabSettings().maxSimultaneousJobs).toBe(2)
+    expect(effectiveColabLimit(getColabSettings(), engine.getAuthState())).toBe(1)
+    if (limit === 1) update({ maxSimultaneousJobs: 1, parallelSignedInAt: undefined })
+    world.offline = false
+    await engine.listGpuOptions()
+    expect(engine.getAuthState()).toMatchObject({ account: { tier: 'pro' } })
+    expect(effectiveColabLimit(getColabSettings(), engine.getAuthState())).toBe(limit)
+    enqueue('a', 'b', 'c')
+    const processing = manager.startQueue()
+    await clock.advance(20_000)
+    expect(world.createdCount()).toBe(limit)
+    expect(manager.getQueue().filter(job => job.status === 'running')).toHaveLength(limit)
+    await clock.advance(300_000)
+    await processing
+    expect(manager.getQueue().every(job => job.status === 'succeeded')).toBe(true)
+    expect(world.createdCount()).toBe(limit)
+    await engine.dispose()
+  })
+
+  it('serializes creates, overlaps two distinct trainers and finishes three same-name results exactly once', async () => {
+    const { manager, enqueue, clock, world, engine, stateStore } = simulation()
+    world.createDelayMs = 10_000
+    enqueue('first', 'second', 'third')
+    const processing = Promise.all([manager.startQueue(), manager.startQueue()])
+    await clock.advance(5_000)
+    expect(world.createRequests).toHaveLength(1)
+    await clock.advance(25_000)
+    expect(world.createRequests.map(r => r.accelerator)).toEqual(['L4', 'L4'])
+    expect(world.createRequests[1].at - world.createRequests[0].at).toBeGreaterThanOrEqual(10_000)
+    expect(world.aliveRuntimes().filter(r => r.trainer && !r.trainer.done)).toHaveLength(2)
+    expect(manager.getQueue().map(job => job.status)).toEqual(['running', 'running', 'queued'])
+    expect(parsePool(stateStore.load()).map(slot => slot.job?.jobId)).toEqual(['first', 'second'])
+    expect(engine.getStatus().sessions?.map(slot => slot.runtime?.id)).toEqual(world.createRequests.map(r => r.name))
+    await clock.advance(190_000)
+    await processing
+    const jobs = manager.getQueue()
+    expect(jobs.map(job => job.status)).toEqual(['succeeded', 'succeeded', 'succeeded'])
+    expect(new Set(jobs.map(job => job.publishedModelPath)).size).toBe(3)
+    expect(new Set(jobs.map(job => job.workspaceDirectory)).size).toBe(3)
+    expect(new Set(jobs.map(job => job.outputRootDir)).size).toBe(3)
+    for (const job of jobs) {
+      expect(existsSync(job.publishedModelPath ?? '')).toBe(true)
+      expect(readFileSync(job.terminalLogPath ?? '', 'utf8')).toContain('Exported model')
+      expect(job.esrHistory).toHaveLength(10)
+    }
+    expect(world.cells.filter(cell => cell.kind === 'training')).toHaveLength(3)
+    expect(world.createdCount()).toBe(2)
+    expect(world.aliveRuntimes()).toHaveLength(1)
+    await engine.dispose()
+    expect(world.aliveRuntimes()).toHaveLength(0)
+  })
+
+  it('allows Both to overlap a local trainer with two GPUs and stops only the requested cloud job', async () => {
+    const { manager, enqueue, clock, world, engine } = simulation({ trainingLocation: 'both' })
+    manager.setKnownNamVersion(defaultSettings, '0.13.0')
+    let finish = (): void => undefined
+    runNamFullMock.mockImplementation(async (_settings, args, hooks) => {
+      hooks.onStarted(123)
+      finish = () => { writeNamModel(join(args.outputRootDir, 'model.nam')); hooks.onExit(0) }
+      return { cancel: vi.fn(), forceKill: vi.fn(async () => true), forceKillSync: vi.fn() }
+    })
+    enqueue('local', 'first', 'second')
+    const processing = manager.startQueue()
+    await clock.advance(20_000)
+    expect(manager.getQueue().map(job => job.status)).toEqual(['running', 'running', 'running'])
+    expect(manager.getCurrentJob('local')?.trainingTarget).toBe('local')
+    expect(manager.getCurrentJob('second')?.colab?.gpu).toBe('L4')
+    for (const command of [manager.cancelJob, manager.forceStopJob]) {
+      for (const args of [[], [undefined], [null], [false], [0], [['first']], [{ jobId: 'first' }], [''], ['   '], [' first '], ['stale']]) {
+        await Reflect.apply(command, manager, args)
+      }
+    }
+    await clock.flush()
+    expect(manager.getQueue().map(job => job.status)).toEqual(['running', 'running', 'running'])
+    expect(world.aliveRuntimes().filter(runtime => runtime.trainer && !runtime.trainer.done)).toHaveLength(2)
+    await manager.cancelJob('second')
+    await clock.advance(10_000)
+    expect(manager.getQueue().map(job => job.status)).toEqual(['running', 'running', 'canceled'])
+    expect(world.aliveRuntimes()[0].trainer?.done).toBe(false)
+    finish()
+    await clock.advance(90_000)
+    await processing
+    expect(manager.getQueue().map(job => job.status)).toEqual(['succeeded', 'succeeded', 'canceled'])
+    expect(runNamFullMock).toHaveBeenCalledOnce()
+    await engine.dispose()
+  })
+
+  it('raises and lowers the limit during work and never steals an assigned job on a location change', async () => {
+    const { manager, enqueue, clock, world, engine, update } = simulation({ maxSimultaneousJobs: 1 })
+    enqueue('first', 'second', 'third')
+    const processing = manager.startQueue()
+    await clock.advance(15_000)
+    expect(world.createdCount()).toBe(1)
+    update({ maxSimultaneousJobs: 2, parallelSignedInAt: consent })
+    await clock.advance(15_000)
+    expect(world.createdCount()).toBe(2)
+    update({ maxSimultaneousJobs: 1 })
+    await clock.advance(60_000)
+    expect(manager.getQueue().map(job => job.status)).toEqual(['succeeded', 'running', 'queued'])
+    trainLocally()
+    manager.setKnownNamVersion(defaultSettings, '0.13.0')
+    manager.changeTrainingLocation({ previous: 'colab', location: 'local', approvedJobIds: [] })
+    await clock.advance(50_000)
+    await processing
+    expect(manager.getQueue().map(job => job.trainingTarget)).toEqual(['colab', 'colab', 'local'])
+    expect(runNamFullMock).toHaveBeenCalledOnce()
+    expect(world.createdCount()).toBe(2)
+    await engine.dispose()
+  })
+
+  it.each(['TOO_MANY_ACTIVE_RUNTIMES', 'Rate limit', 'Quota exhausted'])('reuses the active GPU in order after %s', async message => {
+    const { manager, enqueue, clock, world, engine, stateStore } = simulation()
+    enqueue('first')
+    const processing = manager.startQueue()
+    await clock.advance(10_000)
+    world.refuse({ message, status: 9, reason: message })
+    enqueue('second', 'third')
+    void manager.startQueue()
+    await clock.advance(10_000)
+    expect(world.createRequests).toHaveLength(2)
+    expect(parsePool(stateStore.load())[0].refusal?.retryAt).toBeGreaterThan(clock.now())
+    expect(manager.getQueue().map(job => job.status)).toEqual(['running', 'queued', 'queued'])
+    await clock.advance(90_000)
+    expect(manager.getQueue().map(job => job.status)).toEqual(['succeeded', 'running', 'queued'])
+    await clock.advance(180_000)
+    await processing
+    expect(manager.getQueue().every(job => job.status === 'succeeded')).toBe(true)
+    expect(world.createRequests).toHaveLength(2)
+    expect(world.deleted).toHaveLength(0)
+    await engine.dispose()
+  })
+
+  it('keeps jobs in order on the healthy GPU when no new GPU is eligible', async () => {
+    const { manager, enqueue, clock, world, engine } = simulation()
+    enqueue('first')
+    const processing = manager.startQueue()
+    await clock.advance(10_000)
+    world.specs = []
+    enqueue('second', 'third')
+    void manager.startQueue()
+    await clock.advance(10_000)
+    expect(manager.getQueue().map(job => job.status)).toEqual(['running', 'queued', 'queued'])
+    expect(engine.getStatus().parallelRetryAt).toBeDefined()
+    await clock.advance(90_000)
+    expect(manager.getQueue().map(job => job.status)).toEqual(['succeeded', 'running', 'queued'])
+    await clock.advance(180_000)
+    await processing
+    expect(manager.getQueue().every(job => job.status === 'succeeded')).toBe(true)
+    expect(world.createRequests).toHaveLength(1)
+    expect(world.deleted).toHaveLength(0)
+    await engine.dispose()
+  })
+
+  it('reattaches both exact trainers during restart pause even after reducing the limit', async () => {
+    const { manager, enqueue, clock, world, engine, tokenStore, stateStore } = simulation({ releaseOnQuit: false })
+    world.addForeignRuntime('runtimes/user')
+    enqueue('first', 'second', 'third')
+    const processing = manager.startQueue()
+    await clock.advance(25_000)
+    manager.shutdownSync('quit')
+    await engine.dispose()
+    await processing
+    expect(savedQueue().slice(0, 2).every(job => job.colab?.resumePending)).toBe(true)
+    const settings: ColabSettings = { ...getColabSettings(), releaseOnQuit: true, maxSimultaneousJobs: 1 }
+    setColabSettings(settings)
+    const next = createHarness({ pool: true, tokenStore, stateStore, world, clock, settings })
+    setColabService(next.engine)
+    const restored = createQueueManager()
+    expect(await restored.reattachInterruptedColabJobs()).toEqual(['first', 'second'])
+    await clock.advance(10_000)
+    expect(restored.getQueue().map(job => job.status)).toEqual(['running', 'running', 'queued'])
+    expect(world.cells.filter(cell => cell.kind === 'training')).toHaveLength(2)
+    expect(world.createdCount()).toBe(2)
+    await next.engine.dispose()
+    expect(world.aliveRuntimes().map(r => r.name)).toEqual(['runtimes/user'])
+  })
+
+  it.each([0, 1])('reconnects the original queued trainer after sign-in expires during verification of slot %i', async index => {
+    const { manager, enqueue, clock, world, engine, tokenStore, stateStore } = simulation({ releaseOnQuit: false })
+    enqueue('first', 'second')
+    const processing = manager.startQueue()
+    await clock.advance(20_000)
+    manager.shutdownSync('quit')
+    await engine.dispose()
+    await processing
+    const next = createHarness({ pool: true, tokenStore, stateStore, world, clock, settings: getColabSettings() })
+    setColabService(next.engine)
+    const restored = createQueueManager()
+    expect(await next.engine.getResumableJobs()).toEqual(['first', 'second'])
+    const lookup = world.api.getRuntime
+    world.api.getRuntime = async name => {
+      if (name === world.createRequests[index].name) throw new ColabApiError('Unauthorized', 401, null)
+      return lookup(name)
+    }
+    restored.watchForColabReattach()
+    await clock.advance(35_000)
+    expect(restored.getQueue()[index]).toMatchObject({ status: 'queued', colab: { resumePending: true } })
+    expect(world.deleted).toEqual([])
+    world.api.getRuntime = lookup
+    const signing = next.engine.signIn()
+    await clock.flush()
+    next.fakeAuth.completeSignIn('tester@example.test')
+    expect((await signing).status).toBe('signed-in')
+    await clock.advance(10_000)
+    expect(restored.getQueue().map(job => job.status)).toEqual(['running', 'running'])
+    await clock.advance(90_000)
+    expect(restored.getQueue().map(job => job.status)).toEqual(['succeeded', 'succeeded'])
+    expect(world.cells.filter(cell => cell.kind === 'training')).toHaveLength(2)
+    expect(world.createdCount()).toBe(2)
+    await next.engine.dispose()
+  })
+
+  it('Resume Queue keeps checking an unreachable second trainer and never launches a duplicate', async () => {
+    const { manager, enqueue, clock, world, engine, tokenStore, stateStore } = simulation({ releaseOnQuit: false })
+    enqueue('first', 'second')
+    const processing = manager.startQueue()
+    await clock.advance(20_000)
+    manager.shutdownSync('quit')
+    await engine.dispose()
+    await processing
+    const lookup = world.api.getRuntime
+    let checks = 0
+    world.api.getRuntime = async name => {
+      if (name === world.createRequests[1].name) {
+        checks++
+        throw new TypeError('fetch failed')
+      }
+      return lookup(name)
+    }
+    const next = createHarness({ pool: true, tokenStore, stateStore, world, clock, settings: getColabSettings() })
+    setColabService(next.engine)
+    const restored = createQueueManager()
+    expect(await restored.reattachInterruptedColabJobs()).toEqual(['first'])
+    const resuming = restored.resumeQueue()
+    await clock.advance(25_000)
+    expect(checks).toBeGreaterThan(4)
+    expect(world.createdCount()).toBe(2)
+    expect(parsePool(stateStore.load())[1].job?.jobId).toBe('second')
+    world.api.getRuntime = lookup
+    await clock.advance(100_000)
+    await resuming
+    expect(restored.getQueue().map(job => job.status)).toEqual(['succeeded', 'succeeded'])
+    expect(world.cells.filter(cell => cell.kind === 'training')).toHaveLength(2)
+    expect(world.createdCount()).toBe(2)
+    await next.engine.dispose()
+  })
+
+  it('wakes only after the account cooldown and doubles the rate limit for a second refusal', async () => {
+    const { manager, enqueue, clock, world, engine, stateStore } = simulation()
+    world.epochMs = 300_000
+    enqueue('first')
+    const processing = manager.startQueue()
+    await clock.advance(10_000)
+    world.refuse({ message: 'Rate limit', status: 429 }, 2)
+    enqueue('second')
+    void manager.startQueue()
+    await clock.advance(899_000)
+    expect(world.createRequests).toHaveLength(2)
+    await clock.advance(2000)
+    expect(world.createRequests).toHaveLength(3)
+    const refusal = parsePool(stateStore.load())[0].refusal
+    expect(refusal?.attempt).toBe(2)
+    expect(refusal?.retryAt).toBe(world.createRequests[2].at + 1_800_000)
+    await clock.advance(1_800_000)
+    expect(world.createdCount()).toBe(2)
+    await engine.dispose()
+    await processing
+  })
+
+  it('reclaims only a canceled late second allocation while the first continues', async () => {
+    const { manager, enqueue, clock, world, engine, stateStore, update } = simulation()
+    world.addForeignRuntime('runtimes/user')
+    world.createDelayMs = 30_000
+    enqueue('first', 'second', 'third')
+    const processing = manager.startQueue()
+    await clock.advance(40_000)
+    expect(world.createRequests).toHaveLength(2)
+    update({ maxSimultaneousJobs: 1 })
+    await clock.advance(5000)
+    expect(parsePool(stateStore.load())[1].pendingCreate?.jobId).toBe('second')
+    await clock.advance(60_000)
+    expect(world.deleted).toEqual([world.createRequests[1].name])
+    expect(manager.getQueue().map(job => job.status)).toEqual(['running', 'queued', 'queued'])
+    await clock.advance(200_000)
+    await processing
+    expect(world.createRequests).toHaveLength(2)
+    expect(manager.getQueue().every(job => job.status === 'succeeded')).toBe(true)
+    await engine.dispose()
+    expect(world.aliveRuntimes().map(r => r.name)).toEqual(['runtimes/user'])
+  })
+})
+
 describe('Both routing', () => {
   beforeEach(() => setColabSettings({ ...DEFAULT_COLAB_SETTINGS, enabled: true, trainingLocation: 'both' }))
   const both = (id: string): JobSpec => buildJobSpec({ id, name: id, trainingTarget: 'both' })
@@ -669,7 +997,12 @@ describe('Both routing', () => {
     await restored.startQueue()
     expect(restored.getQueue()[0]).toMatchObject({ status: 'queued', trainingTarget: 'both', uploadSignedInAt: consent })
     await restored.resumeQueue()
-    await vi.waitFor(() => expect(restored.getQueue()[0].status).toBe('succeeded'))
+    // Resume schedules the worker. A job can report success before that
+    // worker has released the local lane for the next batch.
+    await vi.waitFor(() => {
+      expect(restored.getQueue()[0].status).toBe('succeeded')
+      expect(restored.isQueueProcessing()).toBe(false)
+    })
     restored.addManyToQueue([both('two'), both('three')], consent)
     service.auth = { status: 'signed-in', account: { signedInAt: 'changed', email: null, tier: 'pro' } }
     await restored.startQueue()

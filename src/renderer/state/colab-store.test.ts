@@ -27,6 +27,22 @@ async function flush(): Promise<void> {
 }
 
 describe('colab store', () => {
+  it('tracks independent idle GPU releases and ignores repeated clicks on the same GPU', async () => {
+    let finish = (): void => undefined
+    const api = createApi({ releaseRuntime: vi.fn(async (id: string) => {
+      if (id === 'first') await new Promise<void>(resolve => { finish = resolve })
+    }) })
+    const store = createColabStore(() => api)
+    const first = store.getState().releaseRuntime('first')
+    await store.getState().releaseRuntime('first')
+    await store.getState().releaseRuntime('second')
+    expect(api.releaseRuntime).toHaveBeenCalledTimes(2)
+    expect(store.getState().releasingRuntimeIds).toEqual(['first'])
+    finish()
+    await first
+    expect(store.getState().releasingRuntimeIds).toEqual([])
+  })
+
   it('stays inert without a Colab bridge', async () => {
     const store = createColabStore(() => null)
     store.getState().connect()()

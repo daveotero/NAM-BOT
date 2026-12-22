@@ -103,7 +103,7 @@ export interface NamBotApi {
     signOut: () => Promise<void>
     getStatus: () => Promise<ColabSessionStatus>
     listGpuOptions: () => Promise<ColabGpuOption[]>
-    releaseRuntime: () => Promise<void>
+    releaseRuntime: (runtimeId: string) => Promise<void>
     getSettings: () => Promise<ColabSettings>
     /** Resolves with the settings as stored (range-checked). */
     saveSettings: (settings: ColabSettings) => Promise<ColabSettings>
@@ -216,7 +216,7 @@ const api: NamBotApi = {
     signOut: () => invoke('colab:signOut'),
     getStatus: () => invoke('colab:getStatus'),
     listGpuOptions: () => invoke('colab:listGpuOptions'),
-    releaseRuntime: () => invoke('colab:releaseRuntime'),
+    releaseRuntime: (runtimeId) => invoke('colab:releaseRuntime', runtimeId),
     getSettings: () => invoke('colab:getSettings'),
     saveSettings: (settings) => invoke('colab:saveSettings', settings),
     onStatus: (callback) => {

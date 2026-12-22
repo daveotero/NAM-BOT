@@ -30,7 +30,7 @@ export interface ColabState {
   /** A sign-in started from this window is still waiting for Google. */
   isSignInPending: boolean
   isSigningOut: boolean
-  isReleasing: boolean
+  releasingRuntimeIds: string[]
   isSavingSettings: boolean
   /** The last account or runtime action that failed, in words for the user. */
   actionError: string | null
@@ -44,7 +44,7 @@ export interface ColabState {
   signIn: () => Promise<void>
   cancelSignIn: () => Promise<void>
   signOut: () => Promise<void>
-  releaseRuntime: () => Promise<void>
+  releaseRuntime: (runtimeId: string) => Promise<void>
   loadGpuOptions: () => Promise<void>
   saveSettings: (settings: ColabSettings) => Promise<void>
   clearActionError: () => void
@@ -92,7 +92,7 @@ export function createColabStore(getApi: () => ColabRendererApi | null): ColabSt
       gpuOptionsError: null,
       isSignInPending: false,
       isSigningOut: false,
-      isReleasing: false,
+      releasingRuntimeIds: [],
       isSavingSettings: false,
       actionError: null,
       settingsError: null,
@@ -208,19 +208,19 @@ export function createColabStore(getApi: () => ColabRendererApi | null): ColabSt
         }
       },
 
-      releaseRuntime: async () => {
+      releaseRuntime: async (runtimeId) => {
         const api = getApi()
-        if (!api || get().isReleasing) return
-        set({ isReleasing: true, actionError: null })
+        if (!api || get().releasingRuntimeIds.includes(runtimeId)) return
+        set(state => ({ releasingRuntimeIds: [...state.releasingRuntimeIds, runtimeId], actionError: null }))
         try {
-          await api.releaseRuntime()
+          await api.releaseRuntime(runtimeId)
           const revision = statusRevision
           const status = await api.getStatus()
           if (statusRevision === revision) applyStatus(status)
         } catch (error) {
           set({ actionError: `Could not release the Google GPU: ${getErrorMessage(error)}` })
         } finally {
-          set({ isReleasing: false })
+          set(state => ({ releasingRuntimeIds: state.releasingRuntimeIds.filter(id => id !== runtimeId) }))
         }
       },
 

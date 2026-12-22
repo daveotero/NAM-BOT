@@ -10,6 +10,7 @@ vi.mock('electron', () => ({ app: { getPath: (): string => harness.userData } })
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 
 const custom: ColabSettings = {
+  maxSimultaneousJobs: 1,
   trainingLocation: 'colab',
   enabled: true,
   preferredGpu: 'T4',
@@ -30,6 +31,14 @@ afterEach(() => {
 describe('Colab settings persistence', () => {
   it('returns the defaults when nothing was saved', () => {
     expect(loadColabSettings()).toEqual(DEFAULT_COLAB_SETTINGS)
+  })
+
+  it.each([undefined, null, '2', true, -1, 1.9, 3])('defaults legacy or invalid concurrency %s to one', value => {
+    writeFileSync(join(harness.userData, 'colab-settings.json'), JSON.stringify({
+      maxSimultaneousJobs: value, parallelSignedInAt: 'old'
+    }))
+    expect(loadColabSettings()).toEqual(DEFAULT_COLAB_SETTINGS)
+    expect(loadColabSettings().maxSimultaneousJobs).toBe(1)
   })
 
   it('saves and loads settings', () => {

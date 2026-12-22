@@ -1,3 +1,5 @@
+import { COLAB_RESOURCES_URL } from '../../shared/colab-links'
+
 /** Hosts the renderer may open in the user's browser. In-app links are checked against this list by test. */
 export const TRUSTED_EXTERNAL_HOSTS: ReadonlySet<string> = new Set([
   'github.com',
@@ -13,6 +15,7 @@ export const TRUSTED_EXTERNAL_HOSTS: ReadonlySet<string> = new Set([
 ])
 
 export function isTrustedExternalUrl(value: string): boolean {
+  if (value === COLAB_RESOURCES_URL) return true
   try {
     const url = new URL(value)
     return url.protocol === 'https:' && TRUSTED_EXTERNAL_HOSTS.has(url.hostname)

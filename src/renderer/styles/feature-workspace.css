@@ -208,13 +208,16 @@
 .reference-code-block { min-width: 0; margin-bottom: var(--space-3); }
 .reference-code-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: 5px 10px; background: var(--surface-header); border: 1px solid var(--border-dim); border-bottom: 0; color: var(--text-steel); font: var(--text-badge) var(--font-arcade); text-transform: uppercase; }
 .reference-code { margin: 0; padding: var(--space-3); border: 1px solid var(--border-dim); background: var(--bg-void); color: var(--neon-green); font: var(--text-code)/var(--leading-code) var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: auto; }
-.guide-content { color: var(--text-ash); font-size: var(--text-body); line-height: 1.65; }
+.guide-content { color: var(--text-ash); overflow-wrap: anywhere; }
+.guide-content > :is(p, ol) { margin-bottom: var(--space-3); max-width: 80ch; }
+.guide-content > ol { padding-left: var(--space-5); }
+.guide-content li + li { margin-top: var(--space-1); }
+.guide-content code { font: var(--text-code)/var(--leading-code) var(--font-mono); color: var(--neon-cyan); }
+.guide-note { background: var(--surface-header); border-left: 2px solid var(--neon-cyan); padding: var(--space-3); }
+.guide-links { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .guide-content a { color: var(--neon-cyan); text-underline-offset: 2px; }
 .guide-content a:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
-.guide-step-title { font: var(--text-heading) var(--font-arcade); color: var(--neon-cyan); margin: var(--space-6) 0 var(--space-2); }
-.setup-guide-workspace .guide-toggle-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 10px; }
-.setup-guide-workspace .guide-toggle-btn { min-height: 120px; }
-.setup-guide-workspace .guide-toggle-btn[aria-pressed='true'] { color: var(--text-ash); background: var(--surface-selected); border-color: #55555e; }
+.guide-step-title { font: var(--text-heading)/var(--leading-heading) var(--font-arcade); color: var(--neon-cyan); margin: var(--space-6) 0 var(--space-2); }
 .diagnostic-matrix-row { display: grid; grid-template-columns: 70px minmax(150px, 220px) minmax(0, 1fr); gap: var(--space-3); padding: 9px 10px; border-bottom: 1px solid var(--border-dim); }
 @container property-editor (max-width: 900px) {
   .property-grid { grid-template-columns: minmax(0, 1fr); }

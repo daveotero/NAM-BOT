@@ -460,8 +460,12 @@ export class JupyterRuntimeClient {
       socket.addEventListener('open', () => {
         if (settled) return
         clearTimeout(openTimeout)
-        hooks.onOpen?.()
-        socket.send(buildExecuteRequest(code, msgId, sessionId))
+        try {
+          hooks.onOpen?.()
+          socket.send(buildExecuteRequest(code, msgId, sessionId))
+        } catch (error) {
+          finish(error instanceof Error ? error : new Error(String(error)))
+        }
       })
       socket.addEventListener('message', (event) => {
         const raw = typeof event.data === 'string' ? event.data : Buffer.isBuffer(event.data) ? event.data.toString('utf8') : null

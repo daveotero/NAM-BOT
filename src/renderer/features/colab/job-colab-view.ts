@@ -1,7 +1,8 @@
-import { normalizeJobTrainingTarget, type JobRuntimeState } from '../../../shared/training'
+import { normalizeJobTrainingTarget, type JobColabGuidance, type JobRuntimeState } from '../../../shared/training'
 import type { ColabSessionPhase, ColabSessionStatus } from '../../state/colab-api'
 import { getColabQueueState, getRuntimeLane } from '../jobs/job-helpers'
 import { getColabPhaseSentence } from './colab-presentation'
+import { colabSessions } from './colab-sessions'
 
 const PHASES: readonly ColabSessionPhase[] = [
   'idle', 'requesting-runtime', 'waiting-for-capacity', 'starting-runtime', 'preparing',
@@ -13,7 +14,7 @@ export interface JobColabView {
   live: {
     phase: ColabSessionPhase
     message: string
-    guidance: { severity: 'info' | 'warning' | 'error'; title: string; body: string } | null
+    guidance: JobColabGuidance | null
     nextRetryAt: string | null
     attempt: number
     reconnectCount: number
@@ -70,8 +71,8 @@ export function getJobColabView(runtime: JobRuntimeState, session: ColabSessionS
   }
 
   const queueState = getColabQueueState(runtime)
-  const fromSession = session.jobId === runtime.jobId && session.phase !== 'idle'
-  const source = fromSession ? session : recorded
+  const fromSession = colabSessions(session).find(entry => entry.jobId === runtime.jobId && entry.phase !== 'idle')
+  const source = fromSession ?? recorded
   let phase = PHASES.find((candidate) => candidate === source?.phase)
   // A queued job is waiting or reconnecting, whatever was last recorded while it ran, and never in error.
   if (queueState && (!fromSession || phase === 'error')) {
@@ -87,7 +88,7 @@ export function getJobColabView(runtime: JobRuntimeState, session: ColabSessionS
     ? 'Interrupted when NAM-BOT closed. It reconnects to the Google GPU, or starts over.'
     : null
   return {
-    gpu: (fromSession ? session.runtime?.gpu : null) || base.gpu,
+    gpu: fromSession?.runtime?.gpu || base.gpu,
     fallback,
     live: {
       phase,

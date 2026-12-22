@@ -64,14 +64,10 @@ export function resolveGpuCandidates(specs: ColabRuntimeSpec[], preferredGpu: st
 }
 
 export function parseTier(raw: string): ColabTier {
-  const value = raw.toUpperCase()
-  if (value.includes('PRO_PLUS') || value.includes('PROPLUS')) {
-    return 'pro_plus'
-  }
-  if (value.includes('PRO')) {
-    return 'pro'
-  }
-  return value.includes('FREE') ? 'free' : 'unknown'
+  const value = raw.trim().toUpperCase().replace(/^SUBSCRIPTION_TIER_/, '')
+  if (value === 'PRO_PLUS' || value === 'PROPLUS') return 'pro_plus'
+  if (value === 'PRO') return 'pro'
+  return value === 'FREE' ? 'free' : 'unknown'
 }
 
 /**

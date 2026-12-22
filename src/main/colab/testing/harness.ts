@@ -21,6 +21,7 @@ import { DEFAULT_PRESET_ID, defaultJobSpec, getBuiltInPreset, JobSpec } from '..
 import { AuthSeams, ColabAuthManager } from '../auth-manager'
 import { StoredTokens, TokenEndpointError } from '../oauth'
 import { ColabSessionEngine } from '../session-engine'
+import { ColabRuntimePool } from '../runtime-pool'
 import { EngineTimings } from '../session-policy'
 import { FakeClock, FakeColab } from './fake-colab'
 
@@ -204,10 +205,10 @@ export function createCapturingLogger(): ColabLogger & { lines: string[] } {
   return { lines, info: write('info'), warn: write('warn'), error: write('error') }
 }
 
-export interface Harness {
+export interface Harness<T = ColabSessionEngine> {
   clock: FakeClock
   world: FakeColab
-  engine: ColabSessionEngine
+  engine: T
   auth: ColabAuthManager
   fakeAuth: FakeAuth
   tokenStore: MemoryTokenStore
@@ -228,7 +229,9 @@ export function removeTestFolders(): void {
   }
 }
 
-export function createHarness(options: HarnessOptions = {}): Harness {
+export function createHarness(options: HarnessOptions & { pool: true }): Harness<ColabRuntimePool>
+export function createHarness(options?: HarnessOptions): Harness
+export function createHarness(options: HarnessOptions & { pool?: boolean } = {}): Harness<ColabSessionEngine | ColabRuntimePool> {
   const clock = options.clock ?? new FakeClock()
   const world = options.world ?? new FakeColab(clock)
   const tokenStore = options.tokenStore ?? new MemoryTokenStore(options.signedIn === false ? null : signedInTokens(clock))
@@ -254,7 +257,8 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   writeFileSync(inputAudioPath, Buffer.alloc(2048, 1))
   writeFileSync(outputAudioPath, Buffer.alloc(4096, 2))
 
-  const engine = new ColabSessionEngine({
+  const Engine = options.pool ? ColabRuntimePool : ColabSessionEngine
+  const engine = new Engine({
     auth,
     api: world.api,
     createTransport: world.createTransport,
