@@ -7,20 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-23
+
+See [What's New in 0.8.0](WHATS_NEW.md) for a tour of Google Colab training.
+
 ### Added
 
-- Choose **Training location** in Settings or the status bar. **Both** can train two jobs at once, one on this computer and one on Google Colab. Changing the location redirects waiting jobs and leaves active runs alone.
+- Train on a Google Colab GPU without installing Python. Sign in with Google and NAM-BOT gets a GPU, uploads the audio, trains, downloads the model, and releases the GPU. Free and paid Colab accounts work; Google decides when a GPU is available.
+- **Training location** in Settings and the status bar sends the queue to this computer, Google Colab, or **Both**, which trains one job in each place at the same time. Changing it redirects waiting jobs and leaves running jobs alone.
+- Colab jobs reconnect after a dropped connection, wait and retry when Google has no GPU, and continue from the last copied checkpoint if Google takes the GPU back.
+- Settings for the Colab GPU type, how long to wait for one, training locally when the wait runs out, keeping a paid GPU ready between jobs, and releasing GPUs when NAM-BOT closes.
+- NAM-BOT asks before audio is uploaded to Google or paid compute units may be used, shows estimated hourly rates for paid plans, and links to your unit balance in Colab.
+- Colab steps in the Setup Guide, and Colab status on the Dashboard and in Diagnostics.
+- Drop a recording directly onto the input or output audio field of an open job.
 
 ### Changed
 
-- Drafts and batches use the queue's current location, including copies of older Colab jobs. NAM-BOT asks before making waiting local jobs eligible to upload audio to Google and use paid compute units.
-- Google sign-in has a new confirmation page. Automatic GPU selection tries a standard L4 first, then a T4. The status bar shows where each active job is training.
+- The status bar shows where each active job is training and on which device.
 - NAM-BOT no longer runs its environment checks at launch, which started about ten Conda and Python processes each time. The Dashboard and status bar show the last saved results with the date they were checked, and opening Diagnostics runs fresh checks.
 - A2 jobs read the installed NAM version themselves when they start, instead of waiting for Diagnostics to run.
-
-### Fixed
-
-- NAM-BOT tracks late GPU allocations after cancellation and keeps checking until it can confirm cleanup. Simultaneous local and Colab runs keep their results separate even when they share a name and output folder.
+- Updated Electron and other dependencies with security fixes.
 
 ## [0.7.1] - 2026-10-30
 

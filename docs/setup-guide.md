@@ -8,11 +8,11 @@ To train on this computer, NAM-BOT needs a Conda environment containing Neural A
 - [Train your first model](#train-your-first-model)
 - [Troubleshoot setup](#troubleshoot-setup)
 
-Development builds can also [train on a Google GPU](#train-on-google-colab-instead-in-development) without a local Python environment. That feature is not in a released version yet.
+No suitable GPU, or no wish to set up Python? You can [train on a Google Colab GPU](#train-on-google-colab-instead) without a local Python environment.
 
-## Train on Google Colab instead (in development)
+## Train on Google Colab instead
 
-*Not in a released version yet.* This path skips Conda, PyTorch, and local Diagnostics.
+This path skips Conda, PyTorch, and local Diagnostics.
 
 1. Install the desktop app (below).
 2. Open **Settings > Google Colab**, choose **Sign in with Google**, approve in your browser, and return to NAM-BOT.

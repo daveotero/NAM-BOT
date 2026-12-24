@@ -41,6 +41,14 @@ describe('Colab settings persistence', () => {
     expect(loadColabSettings().maxSimultaneousJobs).toBe(1)
   })
 
+  it('drops a saved limit of two while the second Colab GPU is not offered', () => {
+    writeFileSync(join(harness.userData, 'colab-settings.json'), JSON.stringify({
+      ...custom, maxSimultaneousJobs: 2, parallelSignedInAt: 'preview-build'
+    }))
+    expect(loadColabSettings()).toEqual(custom)
+    expect(saveColabSettings({ ...custom, maxSimultaneousJobs: 2, parallelSignedInAt: 'preview-build' })).toEqual(custom)
+  })
+
   it('saves and loads settings', () => {
     expect(saveColabSettings(custom)).toEqual(custom)
     expect(loadColabSettings()).toEqual(custom)

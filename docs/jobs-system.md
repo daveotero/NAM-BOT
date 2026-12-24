@@ -29,7 +29,7 @@ The strip below the Jobs toolbar counts each section. Select a section to scroll
 
 Jobs that train on this computer run one at a time. The **lowest visible queued job runs next**. Drafts follow the same order: **Queue All** submits them from bottom to top. Drag drafts or waiting queue entries to change their order. Preparing or active runs cannot be reordered.
 
-With **Both**, one local job can train alongside one or two Colab jobs. See [Train on Google Colab](#train-on-google-colab).
+With **Both**, one local job can train alongside one Colab job. See [Train on Google Colab](#train-on-google-colab).
 
 **Queue All** skips drafts missing a name, audio paths, or output folder and reports how many it skipped. It checks the selected drafts' training requirements before adding them, so an incompatible A2 preset does not leave half a batch queued. **Unqueue All** returns waiting jobs to editable drafts.
 
@@ -47,15 +47,13 @@ Backend settings are captured when preparation starts. Changes to [Settings](set
 
 Choose **Training location** in the status bar or **Settings > Google Colab**. The same setting controls the whole queue. For **Google Colab** or **Both**, sign in first. Colab runs upload both audio files to Google and can use paid compute units. NAM-BOT shows progress and downloads the model.
 
-The queue starts at **This computer** when upgrading from per-job settings. Drafts, duplicates, retries, drops and templates use the current selection, even when the original job trained elsewhere. Changing it redirects waiting jobs and leaves open edits intact. NAM-BOT asks before existing local jobs become eligible to upload. Cancel leaves the setting and queue alone. A paused queue still requires **Resume Queue**.
+The queue starts at **This computer**. Drafts, duplicates, retries, drops and templates use the current selection, even when the original job trained elsewhere. Changing it redirects waiting jobs and leaves open edits intact. NAM-BOT asks before existing local jobs become eligible to upload. Cancel leaves the setting and queue alone. A paused queue still requires **Resume Queue**.
 
 Run cards and the status bar show the actual location and device when known, including local fallback. Running or reconnecting jobs stay where they started. Adding a location lets another waiting job start there immediately.
 
 ### How Colab jobs take turns
 
-**Both** runs one local job alongside one Colab job by default. Eligible paid accounts can [opt into a second Colab GPU](colab-training.md#two-simultaneous-colab-jobs-experimental), for up to three independent jobs. Each job runs in one location. **Queue** and **Queue All** ask you to confirm that audio may be uploaded to Google and paid compute units may be used. After a new sign-in, select the location again to approve waiting jobs for that sign-in.
-
-The confirmation counts both assigned GPUs, including two of the same model. It shows an unknown total if either hourly rate is missing. A possible additional GPU is priced separately.
+**Both** runs one local job alongside one Colab job. Each job runs in one location. **Queue** and **Queue All** ask you to confirm that audio may be uploaded to Google and paid compute units may be used. After a new sign-in, select the location again to approve waiting jobs for that sign-in.
 
 When both locations are idle, this computer gets the first compatible job. If local NAM is missing or incompatible, Colab can still take the job. Each location takes the next eligible job when it finishes. A job waiting for its first GPU can move here once NAM-BOT confirms the request is clear. Once assigned a GPU, a job stays on Colab through reconnects and restarts.
 
@@ -63,7 +61,7 @@ Two copies of a capture can share a name and output root. Each run has a separat
 
 | Situation | What happens |
 | --- | --- |
-| Several Colab jobs are queued | The next available GPU takes the next eligible job in queue order. If Google refuses a second GPU, the first continues working through the queue. |
+| Several Colab jobs are queued | They train one after another on the same GPU, in queue order. |
 | You switch from **Both** to one location | Active jobs finish. Only the selected location takes new work. |
 | Colab has no GPU to give | The job stays in **Queue** and shows that it is waiting, with the time of the next try when Colab gives one. NAM-BOT keeps trying. Local jobs behind it train in the meantime; Colab jobs behind it wait their turn. |
 | A waiting job is no longer wanted on Colab | **Unqueue** returns it to Drafts. Even if the previous job is still stopping, the removed job cannot start uploading. NAM-BOT checks for and releases a GPU that arrives late. |

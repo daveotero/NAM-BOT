@@ -1,6 +1,7 @@
 // Shared contract for Colab remote training. Owned by the Colab core (src/main/colab).
 // Everything here is Electron-free so the renderer, preload, IPC and the queue can import it.
 import type { JobSpec, JobTrainingTarget, TrainingPresetFile } from './jobs'
+import { COLAB_FEATURES } from '../../shared/colab-features'
 import { normalizeJobTrainingTarget } from '../../shared/training'
 
 /** Workspace copy of the remote training tree, kept separate from published results. */
@@ -140,9 +141,10 @@ export function normalizeColabSettings(value: unknown): ColabSettings {
     : {}
   const minutes = (candidate: unknown, fallback: number, max: number): number =>
     typeof candidate === 'number' && Number.isFinite(candidate) ? Math.min(max, Math.max(0, Math.round(candidate))) : fallback
+  const wantsTwo = COLAB_FEATURES.parallelJobs && source.maxSimultaneousJobs === 2
   return {
-    maxSimultaneousJobs: source.maxSimultaneousJobs === 2 ? 2 : 1,
-    ...(source.maxSimultaneousJobs === 2 && typeof source.parallelSignedInAt === 'string' &&
+    maxSimultaneousJobs: wantsTwo ? 2 : 1,
+    ...(wantsTwo && typeof source.parallelSignedInAt === 'string' &&
       source.parallelSignedInAt ? { parallelSignedInAt: source.parallelSignedInAt } : {}),
     enabled: typeof source.enabled === 'boolean' ? source.enabled : DEFAULT_COLAB_SETTINGS.enabled,
     // The old editor default never authorized uploads for existing local work.

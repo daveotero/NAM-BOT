@@ -28,6 +28,7 @@ vi.mock('../backend/adapter', () => ({
   runNamFull: runNamFullMock
 }))
 
+import { COLAB_FEATURES } from '../../shared/colab-features'
 import { FakeClock, FakeColab } from '../colab/testing/fake-colab'
 import { ColabApiError } from '../colab/colab-api'
 import { createHarness, MemoryTokenStore, removeTestFolders, signedInTokens } from '../colab/testing/harness'
@@ -501,6 +502,9 @@ describe('live queue location', () => {
 })
 
 describe('experimental parallel Colab queue with simulated kernels', () => {
+  beforeEach(() => { COLAB_FEATURES.parallelJobs = true })
+  afterEach(() => { COLAB_FEATURES.parallelJobs = false })
+
   function simulation(overrides: Partial<ColabSettings> = {}, offline = false) {
     const clock = new FakeClock()
     const world = new FakeColab(clock)

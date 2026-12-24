@@ -16,7 +16,7 @@ If this is your first time training locally, start with [Set up NAM-BOT](setup-g
 | Diagnose a failed check, missing GPU, or blocked training launch | [Diagnostics](diagnostics.md) |
 | Check the app version, find credits, or download an update | [About and updates](about.md) |
 | Use application menus, keyboard shortcuts, zoom, and fullscreen | [Menus and keyboard](desktop-shell.md#menu-and-keyboard) |
-| Train on a Google GPU (in development) | [Google Colab](colab-training.md) |
+| Train on a Google Colab GPU | [Google Colab](colab-training.md) |
 
 ## Work on NAM-BOT
 
@@ -29,6 +29,7 @@ If this is your first time training locally, start with [Set up NAM-BOT](setup-g
 | CI, preview builds, and tagged releases | [Release workflow](release-workflow.md) |
 | Features covered by these guides and their implementation references | [0.7.0 documentation coverage](feature-coverage.md) |
 | Google's Colab limits, terms, and sign-in requirements | [Colab limits and policy](colab-limits-and-policy.md), [spike measurements](colab-remote-training-spike.md) |
+| What has been tested against real Colab | [Colab verification record](colab-verification.md) |
 | Report a security concern | [Security policy](../SECURITY.md) |
 
 For a training problem, start with Diagnostics and review the information you plan to share. Its support exports can contain local paths and machine details. [Training reports](jobs-system.md#branded-training-reports) are designed for sharing results and contain a smaller set of model and training information.

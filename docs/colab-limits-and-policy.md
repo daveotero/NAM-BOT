@@ -9,7 +9,7 @@ Quotes are verbatim from the linked page. **Confirmed** means Google says it. **
 1. Google offers an official API for managing Colab runtimes from other software, announced on 2026-11-16 as available to all users. Using it is not by itself a workaround.
 2. The Colab FAQ still bans some uses of free runtimes, including "bypassing the notebook UI to interact primarily via a web UI", and says free users "should not rely on execution to continue in the background". Google does not say how either sentence applies to its own API. **This is unresolved, and it is the largest risk of the feature for free users.**
 3. Google publishes no idle timeout, no cooldown length, no concurrent-runtime count and no GPU prices per hour.
-4. Shipping to the public needs the OAuth project published and the two build secrets. The project owner reports (2026-12-10) that the `colaboratory` scope is listed as non-sensitive, so no verification is needed.
+4. The OAuth project is in production with verified branding, a homepage and a privacy policy (2026-12-23); see [what remains](#what-remains-before-a-public-release). The project owner reports (2026-12-10) that the `colaboratory` scope is listed as non-sensitive, so no verification is needed.
 
 ## Using Colab without the notebook
 
@@ -138,8 +138,21 @@ For non-sensitive scopes Google says verification is not mandatory; brand verifi
 
 ### What remains before a public release
 
-1. Publish the OAuth project (move it from Testing to In production). Until then sign-ins expire after 7 days and only listed test users can sign in.
-2. Give release and preview builds the two build secrets, `MAIN_VITE_COLAB_OAUTH_CLIENT_ID` and `MAIN_VITE_COLAB_OAUTH_CLIENT_SECRET`. A build without them has no Colab.
+Checked in Google Cloud Console on 2026-12-23. The project is in production and holds one desktop client.
+
+Done:
+
+- **Contacts.** The public user support email and the developer contact are both `nambot@daveotero.com`. It is its own Google account and a second owner of the project. Google offers the support address only to the account it belongs to, so sign in as that account to change it.
+- **Homepage and privacy policy.** Live at `nambot.daveotero.com` and set on the Branding page. Cloudflare Pages publishes [`site/`](../site) from `main`. Keep the policy in step with [what NAM-BOT uploads and stores](colab-training.md#privacy).
+- **Scopes.** `colaboratory`, `openid` and `email` are listed, all non-sensitive.
+- **Build secrets.** `MAIN_VITE_COLAB_OAUTH_CLIENT_ID` and `MAIN_VITE_COLAB_OAUTH_CLIENT_SECRET` are set in the GitHub repository (2026-12-21). A build without them has no Colab.
+
+- **Publishing.** Moved to production on 2026-12-23, so any Google account can sign in and the 7-day sign-in limit for test users no longer applies.
+- **Brand verification.** Google verified the branding on 2026-12-23. Changing the name, links or logo may need it again ([branding](https://support.google.com/cloud/answer/15549049)).
+
+Remaining:
+
+1. **Sign in with an account that was never a test user**, using a build from GitHub, and run a short Colab job.
 
 ### Shipping the client ID and secret
 
@@ -187,7 +200,7 @@ Other requirements that apply: sign-in must open in the system browser, not an e
 2. **Google decides NAM-BOT breaches the API terms.** Access can be suspended without notice for the shared OAuth client, which would stop the feature for every user at once.
 3. **Free runtimes are reclaimed during training.** Google tells free users not to rely on unattended execution. Without checkpoint recovery a user loses the whole run. Our tests ran 2 h 35 min with the connection attached; that is one observation, not a guarantee.
 4. **Paid users lose compute units unnoticed.** An idle or orphaned runtime (crash, sleep, lost network, quit without release) is expected to keep consuming units, and NAM-BOT cannot read the balance. We did not confirm idle billing from an official sentence.
-5. **Sign-in stops working at launch** if the project is still in Testing: every user would have to sign in again after 7 days, and only listed test users could sign in. A build without the two build secrets has no Colab at all. Verification is not a blocker: the project owner reports (2026-12-10) that the scope is non-sensitive.
+5. **Sign-in stops working** if the project is moved back to Testing: every user would have to sign in again after 7 days, and only listed test users could sign in. A build without the two build secrets has no Colab at all. Verification is not a blocker: the project owner reports (2026-12-10) that the scope is non-sensitive.
 6. **Free users cannot get a GPU for hours.** Cooldowns are unpublished and capacity was reported constrained in December 2026. Without a clear status and a local fallback the app looks stuck.
 7. **The API changes.** It is `v1beta`, less than a month old when this was written, and the Jupyter behaviour NAM-BOT relies on is not specified in detail.
 

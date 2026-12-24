@@ -12,7 +12,7 @@ If no private reporting channel is listed on the public repository profile, cont
 
 ## Scope
 
-Reports may concern command execution, path and filesystem handling, renderer-to-main IPC, packaging or installer trust, sensitive data in logs or diagnostics, or unsafe Python dependencies recommended by setup and diagnostics guidance.
+Reports may concern command execution, path and filesystem handling, renderer-to-main IPC, packaging or installer trust, sensitive data in logs or diagnostics, Google sign-in and how its tokens are stored, uploads to Google Colab, or unsafe Python dependencies recommended by setup and diagnostics guidance.
 
 ## Disclosure
 

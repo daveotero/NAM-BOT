@@ -1,6 +1,6 @@
 # Settings
 
-Settings controls the Conda environment NAM-BOT uses, default folders and author details, and a few application preferences. Use the **Backend**, **Folders**, **Author**, and **Application** tabs to jump between sections. Development builds also have a [Google Colab](#google-colab-in-development) section.
+Settings controls the Conda environment NAM-BOT uses, default folders and author details, and a few application preferences. Use the tabs to jump between sections, including [Google Colab](#google-colab).
 
 Changes save automatically after a short pause. The toolbar shows **Unsaved changes**, **Saving...**, or **Saved**. There is no Save Settings button. If saving fails, the toolbar displays the error; resolve it before relying on the new values.
 
@@ -59,9 +59,9 @@ The notification preference takes effect for future alerts as soon as it saves, 
 
 Jobs history and the queue are saved automatically. For what happens to waiting or active jobs after an app restart, see the [Jobs guide](jobs-system.md).
 
-## Google Colab (in development)
+## Google Colab
 
-Under **Google Colab**, **Training location** controls the entire queue. The status bar changes the same saved setting. Waiting jobs follow it immediately; running jobs finish where they started. A paused queue stays paused. Signing in leaves your choice unchanged. If you sign out, a check mark identifies a saved Colab choice while it is disabled.
+Under **Google Colab**, **Training location** controls the entire queue. The status bar changes the same saved setting. Waiting jobs follow it immediately; running jobs finish where they started. A paused queue stays paused. Signing in leaves your choice unchanged. It is also kept when you sign out.
 
 The section also shows your account and plan. Paid plans show estimated compute units per hour when known. Use the info button beside the rate and select **Check in Colab**. In the welcome notebook, use the same Google account as NAM-BOT and choose **Runtime → View resources**. A GPU kept ready while idle continues to spend units.
 
@@ -70,8 +70,7 @@ The section also shows your account and plan. Paid plans show estimated compute 
 | Google account: **Sign in with Google** or **Sign Out** | Signed out |
 | **Training location** | Starts at **This computer**. Choose **Google Colab** for cloud training or **Both** for the next available location. NAM-BOT asks before making existing local jobs eligible to upload audio to Google and use paid compute units. |
 | **GPU** | Automatic (recommended). NAM-BOT tries standard L4 first whenever Google lists it as eligible, then standard T4 when available. A healthy GPU stays in use. |
-| **Maximum simultaneous Colab jobs** | 1. Confirmed Pro or Pro+ users can choose **2 (experimental)** for this sign-in. Two GPUs can double compute unit usage. **2 (saved, inactive)** remains limited to one until the same sign-in is verified. Select **1** even offline to prevent automatic reactivation. A new sign-in needs fresh approval. Lowering the limit lets assigned jobs finish. |
-| **Keep GPU ready (min)**, 0 to 120, paid plans only | 10; applies to at most one idle GPU. An extra GPU is released after about 30 seconds without work. |
+| **Keep GPU ready (min)**, 0 to 120, paid plans only | 10. An idle GPU still spends compute units. Set to 0 to release it after about 30 seconds without work. |
 | **Wait for a GPU (min)**, 0 waits as long as it takes | 0 |
 | **Train on this computer instead** when the wait runs out or the account is blocked | Off; needs a maximum wait |
 | **Release Colab GPUs when NAM-BOT closes** | On; off lets training carry on after closing. Idle GPUs are always released. |

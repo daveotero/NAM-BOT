@@ -1,5 +1,6 @@
 import { useEffect, type JSX } from 'react'
 
+import { COLAB_FEATURES } from '../../../shared/colab-features'
 import { TRAINING_LOCATION } from '../../../shared/training'
 import { effectiveColabLimit, eligibleForParallelColab } from '../../../main/types/colab'
 import { DraftNumberInput } from '../../components/DraftInput'
@@ -173,7 +174,7 @@ export default function ColabSettingsSection(): JSX.Element {
 
         </>
       )}
-      {(signedIn || savedTwo) && (
+      {COLAB_FEATURES.parallelJobs && (signedIn || savedTwo) && (
           <div className="property-row">
             <label className="form-label" htmlFor="colab-job-limit">Maximum simultaneous Colab jobs</label>
             <div className="property-control">

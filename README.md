@@ -5,22 +5,25 @@
 </p>
 
 <p align="center">
-  A desktop control room for local Neural Amp Modeler training.
+  A desktop control room for Neural Amp Modeler training, on your computer or a Google Colab GPU.
 </p>
 
-NAM-BOT helps you turn recordings of your amps and pedals into [Neural Amp Modeler](https://github.com/sdatkinson/neural-amp-modeler) models on your own computer. Create jobs, queue captures, and follow training without managing each run in a terminal. If you are new to local NAM training, the app's Setup Guide and Diagnostics help you get the Python environment working too.
+NAM-BOT helps you turn recordings of your amps and pedals into [Neural Amp Modeler](https://github.com/sdatkinson/neural-amp-modeler) models. Create jobs, queue captures, and follow training without managing each run in a terminal.
+
+Train on your own computer, on a Google Colab GPU, or on both at once. Colab needs only a Google account: there is no Python to install and no notebook to open. For local training, the app's Setup Guide and Diagnostics help you get the Python environment working.
 
 Reusable, shareable presets give you room to experiment, including custom packed models with more tiers and larger networks when you want to pursue higher-quality captures.
 
-**[Download NAM-BOT](https://github.com/daveotero/nam-bot/releases/latest)** · [Get started](#install-and-set-up) · [Train your first model](#train-your-first-model) · [User guides](#user-guides) · [Report a problem](https://github.com/daveotero/nam-bot/issues)
+**[Download NAM-BOT](https://github.com/daveotero/nam-bot/releases/latest)** · [Get started](#install-and-set-up) · [Train on Colab](#train-on-google-colab) · [Train your first model](#train-your-first-model) · [User guides](#user-guides) · [Report a problem](https://github.com/daveotero/nam-bot/issues)
 
-![NAM-BOT Dashboard with active training and environment checks](./docs/screenshots/dashboard.png)
+![NAM-BOT Dashboard with one job training on this computer and another on a Google Colab GPU](./docs/screenshots/dashboard.png)
 
-Screenshots use example session names and paths, with recorded training curves.
+Screenshots use example session names, paths and a simulated Google account, with recorded training curves.
 
 ## What you can do
 
 - Create individual jobs or batches, reorder waiting jobs, and reuse earlier runs as templates.
+- Train on this computer, on a Google Colab GPU, or run one job on each at the same time.
 - Train with A2 Standard or A1 presets. Customize recipes, choose packed model tiers, and import or export presets with creator attribution.
 - Monitor progress, validation error, and live terminal logs from Jobs or Dashboard.
 - Connect your local Conda environment and diagnose Python, GPU, or training-launch problems from the app.
@@ -28,9 +31,25 @@ Screenshots use example session names and paths, with recorded training curves.
 
 ## Install and set up
 
-### What you need
+There are two ways to train, and you can switch between them at any time:
 
-NAM-BOT uses a separate **Conda environment containing NAM and PyTorch** to do the training. Installing the desktop app does not install that environment. A2 training requires `neural-amp-modeler` 0.13.0 or newer.
+- **[Google Colab](#train-on-google-colab):** the quickest start, and useful if your computer has no suitable GPU. Install the app and sign in with Google.
+- **This computer:** no upload and no usage limits. It needs the Python environment described below.
+
+### Train on Google Colab
+
+1. [Download](https://github.com/daveotero/nam-bot/releases/latest) and install NAM-BOT.
+2. Open **Settings → Google Colab** and choose **Sign in with Google**.
+3. Set **Training location** to **Google Colab**, there or in the status bar. Choose **Both** to also train on this computer.
+4. [Create and queue a job](#train-your-first-model) as usual. NAM-BOT gets a GPU, uploads the audio, trains, downloads the model and releases the GPU.
+
+Keep NAM-BOT open and your computer awake and online until the job finishes.
+
+Colab is Google's service, with Google's limits. A free account can be refused a GPU or lose one mid-run; NAM-BOT waits, retries and continues from the last checkpoint when it can. Paid plans spend compute units while a GPU is assigned. Your input and output recordings are uploaded to the Colab machine on your own Google account, and nothing goes to a NAM-BOT server. The [Colab guide](./docs/colab-training.md) covers costs, privacy, waiting and troubleshooting.
+
+### What you need to train on this computer
+
+Local training uses a separate **Conda environment containing NAM and PyTorch**. Installing the desktop app does not install that environment. A2 training requires `neural-amp-modeler` 0.13.0 or newer.
 
 | Computer                    | App download                    | Training options and setup instructions                                                                                                                                                              |
 | --------------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -63,7 +82,7 @@ The app includes a **Setup Guide** too. If a check fails, use the suggested repa
 
 Start with a matching audio pair: the dry signal you played into your gear and the recording of that gear's output. NAM-BOT trains from these files. Recording the capture happens in your audio setup; listening to the finished model happens in a compatible NAM player or plugin.
 
-1. Open **Jobs → New Job**, or choose **Add audio files** and select a captured output recording. Dropping one recording into Jobs opens its editor immediately; multiple files open the batch editor.
+1. Open **Jobs → New Job**, or choose **Add audio files** and select a captured output recording. Dropping one recording into Jobs opens its editor immediately; multiple files open the batch editor. In an open job, you can drop a recording straight onto an audio field.
 2. Give the job a name and check both audio fields. **Input audio** is the dry training signal; **Output audio** is the recording from your gear. Choose **Default** input only if you used the bundled NAM V3 signal for the capture; otherwise choose **Custom** and select the actual signal you used. **Save Default to Disk** exports the bundled signal when preparing a new capture.
 3. Choose a preset. **A2 Standard** is the initial default and a useful starting point. A1 presets are also available. A preset stores the reusable training recipe; a job supplies the audio and output choices.
 4. Check **Latency**. **Auto-align** measures delay for recognized NAM training signals. With an unrecognized custom signal, select **Manual** and supply its known delay in samples.
@@ -80,7 +99,7 @@ The example below creates a job with the larger **Ultra 20** preset and optional
 
 Jobs keeps drafts, waiting jobs, active training, and finished runs together. Add several recordings to create a batch with a shared recipe, or use **Use as Template** on a finished run for another set of captures. Search helps you find jobs as the list grows.
 
-Training jobs run one at a time in queue order. Queued jobs retain their preset and settings even if you edit the library later. Reorder waiting jobs by dragging them; choose **Unqueue** to return one to drafts for editing. After restarting NAM-BOT, choose **Resume Queue** to continue saved waiting jobs. A card marked **Diagnostics needed** links to the checks required before training can begin.
+Jobs run in queue order, one at a time on each device. **Training location** in the status bar decides where waiting jobs go: this computer, Google Colab, or both. Changing it leaves running jobs where they are. Queued jobs retain their preset and settings even if you edit the library later. Reorder waiting jobs by dragging them; choose **Unqueue** to return one to drafts for editing. After restarting NAM-BOT, choose **Resume Queue** to continue saved waiting jobs. A card marked **Diagnostics needed** links to the checks required before training can begin.
 
 During a run, **Show Details** displays device information, checkpoints, and the ESR graph. ESR (error-to-signal ratio) measures how closely the model matches the reference recording; lower values mean less measured error. **Show Logs** displays the trainer's live terminal output. Dashboard gives you an overview of active training, recent results, lifetime totals, and environment readiness.
 
@@ -102,9 +121,9 @@ An A2 packed `.nam` contains several submodels trained together, giving you diff
 
 | Built-in A2 preset      | Packed channel counts |
 | ----------------------- | --------------------- |
-| Packed WaveNet          | 3, 8                  |
-| Packed WaveNet Heavy 12 | 3, 8, 12              |
-| Packed WaveNet Ultra 20 | 3, 8, 12, 16, 20      |
+| A2 Standard             | 3, 8                  |
+| A2 Heavy 12             | 3, 8, 12              |
+| A2 Ultra 20             | 3, 8, 12, 16, 20      |
 
 For packs with three or more tiers, the job's **Packed models** checklist lets you train all tiers or a selected subset. Compare their ESR and listen to the results to decide which suits your capture. The [Presets guide](./docs/presets-system.md) covers everyday editing, sharing, and expert overrides; NAM's [packed-training reference](https://github.com/sdatkinson/neural-amp-modeler/blob/main/docs/source/tutorials/packed-training.rst) explains compatible custom configurations.
 
@@ -125,13 +144,14 @@ For saved models, reports use the exported checkpoints' ESR, which may differ fr
 
 ## Diagnostics and help
 
-Diagnostics checks **Backend**, **Accelerator**, **Training Launch**, and **NAM Version**. It inspects Conda, Python, NAM, PyTorch, Lightning, GPU visibility, and the process used to start training. The **Actions** section prioritizes problems and supplies repair commands; use **Re-check All** after making changes.
+These checks cover local training; Colab jobs do not depend on them. Diagnostics checks **Backend**, **Accelerator**, **Training Launch**, and **NAM Version**. It inspects Conda, Python, NAM, PyTorch, Lightning, GPU visibility, and the process used to start training. The **Actions** section prioritizes problems and supplies repair commands; use **Re-check All** after making changes. NAM-BOT runs the checks when you open Diagnostics, not at launch.
 
 | Problem                                  | Where to start                                                                                                                                                           |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Conda or NAM cannot be found             | Check the Conda executable and environment name/folder in Settings. See [connecting an existing environment](./docs/setup-guide.md#connect-an-existing-nam-environment). |
 | The expected GPU is missing              | Check the driver and PyTorch installation for your hardware. CPU-only status is expected when you chose CPU training.                                                    |
 | Backend passes, but a job will not start | Check **Training Launch** and **NAM Version**. A2 requires NAM 0.13.0 or newer. A paused queue may also need **Resume Queue**.                                           |
+| A Colab job is waiting or was refused    | Read the message on its card, then the [Colab troubleshooting tables](./docs/colab-training.md#troubleshooting).                                                         |
 | A run fails after starting               | Read its **Show Logs** output and the error on its card. **Create Draft** makes an editable copy for another attempt.                                                    |
 
 For more detail, open **Advanced details → Show Details**, then use **Copy AI Prompt** or **Copy Raw JSON**. These exports include environment paths and machine details, so review them before sharing with a helper or an AI assistant. The [Diagnostics guide](./docs/diagnostics.md) explains the checks. When [reporting an issue](https://github.com/daveotero/nam-bot/issues), include the app version, operating system, what you tried, and the relevant error or diagnostics.
@@ -143,14 +163,14 @@ NAM-BOT blocks the compromised Lightning versions `2.6.2` and `2.6.3` before imp
 | I want to                                                      | Read                                 |
 | -------------------------------------------------------------- | ------------------------------------ |
 | Install NAM and connect my hardware                            | [Setup guide](./docs/setup-guide.md) |
+| Train on a Google Colab GPU                                    | [Google Colab](./docs/colab-training.md) |
 | Create batches, manage the queue, or export models and reports | [Jobs](./docs/jobs-system.md)        |
 | Build, customize, or share a recipe                            | [Presets](./docs/presets-system.md)  |
 | Understand training activity and lifetime totals               | [Dashboard](./docs/dashboard.md)     |
 | Change my environment or application defaults                  | [Settings](./docs/settings.md)       |
 | Work through a setup or launch problem                         | [Diagnostics](./docs/diagnostics.md) |
-| Train on a Google GPU (in development, not yet released)       | [Google Colab](./docs/colab-training.md) |
 
-For release history, see the [changelog](./CHANGELOG.md). Developer references are under [Run from source](#run-from-source).
+For release history, see [What's New](./WHATS_NEW.md) and the [changelog](./CHANGELOG.md). Developer references are under [Run from source](#run-from-source).
 
 ## Why I built this
 
@@ -173,7 +193,7 @@ npm ci
 npm run dev
 ```
 
-`npm ci` installs the locked dependencies. `npm run dev` launches the Electron app with hot reload; training still uses the Conda environment configured in Settings.
+`npm ci` installs the locked dependencies. `npm run dev` launches the Electron app with hot reload; local training still uses the Conda environment configured in Settings. Google sign-in needs an OAuth client, which source checkouts do not include; see the [Colab guide](./docs/colab-training.md#sign-in).
 
 | Command               | Purpose                                                                           |
 | --------------------- | --------------------------------------------------------------------------------- |

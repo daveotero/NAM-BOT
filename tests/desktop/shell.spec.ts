@@ -6,6 +6,7 @@ import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { A1_STANDARD_PRESET_ID, A2_HEAVY_12_PRESET_ID, DEFAULT_PRESET_ID, createTrainingPreset, defaultJobSpec, getBuiltInPreset, normalizeTrainingPreset, type JobRuntimeState } from '../../src/shared/training'
 import { CONVERGENCE_LEVELS } from '../../src/shared/convergence'
+import { COLAB_FEATURES } from '../../src/shared/colab-features'
 import { COLAB_RESOURCES_URL } from '../../src/shared/colab-links'
 
 let app: ElectronApplication
@@ -1720,8 +1721,10 @@ test('Colab settings synchronize with the live queue location and leave editors 
     status: 'signed-in', account: { email: 'studio@example.test', tier: 'free', signedInAt: '' }
   }))
   await expect(page.locator('#colab-keep-warm')).toBeDisabled()
-  await expect(page.locator('#colab-job-limit')).toBeDisabled()
-  await expect(page.locator('#colab-job-limit')).toHaveValue('1')
+  if (COLAB_FEATURES.parallelJobs) {
+    await expect(page.locator('#colab-job-limit')).toBeDisabled()
+    await expect(page.locator('#colab-job-limit')).toHaveValue('1')
+  } else await expect(page.locator('#colab-job-limit')).toHaveCount(0)
   await expect(help).toHaveCount(0)
   await page.locator('#settings-colab-heading').scrollIntoViewIfNeeded()
   await captureRenderer(info, 'settings-free.png')
@@ -1807,6 +1810,7 @@ test('Colab status picker preserves open edits and drafts across live changes', 
 })
 
 test('Colab saved limit stays visible offline, reconnects and allows immediate downgrade', async ({}, info) => {
+  test.skip(!COLAB_FEATURES.parallelJobs, 'The second Colab GPU is not offered in this build.')
   await mockColabAccount()
   await colabSize(1400, 950, 1)
   await page.getByText('Set up Colab').click()
@@ -2044,15 +2048,18 @@ test('Colab parallel jobs show separate live GPUs, control targets and paid usag
   await colabSize(1400, 950, 1)
   await page.getByText('Set up Colab').click()
   await page.getByRole('button', { name: 'Sign in with Google', exact: true }).click()
+  // Two live sessions can still be on screen after an update from a preview that allowed them.
   const limit = page.locator('#colab-job-limit')
-  await expect(limit).toBeEnabled()
-  await expect(limit).toHaveValue('1')
-  await expect(page.locator('#colab-limit-hint')).toContainText('double compute unit usage')
+  await expect(page.locator('#colab-gpu')).toBeEnabled()
+  if (COLAB_FEATURES.parallelJobs) {
+    await expect(limit).toHaveValue('1')
+    await expect(page.locator('#colab-limit-hint')).toContainText('double compute unit usage')
+  } else await expect(limit).toHaveCount(0)
   await page.locator('#training-location').getByText('Both').click()
   await expect(page.locator('.status-default')).toContainText('Training location: Both')
-  await limit.selectOption('2')
+  if (COLAB_FEATURES.parallelJobs) await limit.selectOption('2')
   await expect.poll(() => page.evaluate(() => window.namBot.colab.getSettings())).toMatchObject({
-    maxSimultaneousJobs: 2, trainingLocation: 'both'
+    trainingLocation: 'both', ...(COLAB_FEATURES.parallelJobs ? { maxSimultaneousJobs: 2 } : {})
   })
   const now = new Date(Date.now() - 600_000).toISOString()
   const runs: JobRuntimeState[] = ['Cabinet', 'Crunch', 'Lead'].map((jobName, index): JobRuntimeState => {
@@ -2097,7 +2104,7 @@ test('Colab parallel jobs show separate live GPUs, control targets and paid usag
       await colabSize(width, height, zoom)
       await expect(page.locator('.status-location')).toHaveText(['Local · NVIDIA RTX 4090', 'Colab L4', 'Colab T4'])
       if (view === 'Settings') {
-        await limit.evaluate(el => el.scrollIntoView({ block: 'center' }))
+        await page.locator('#colab-gpu').evaluate(el => el.scrollIntoView({ block: 'center' }))
         await waitForPropertyScroll()
       } else {
         await cards.first().evaluate(el => el.scrollIntoView({ block: 'center' }))
@@ -2114,7 +2121,7 @@ test('Colab parallel jobs show separate live GPUs, control targets and paid usag
       }
     }
     await colabSize(1400, 950, 1)
-    if (view === 'Settings') {
+    if (view === 'Settings' && COLAB_FEATURES.parallelJobs) {
       await limit.selectOption('1')
       await expect.poll(() => page.evaluate(() => window.namBot.colab.getSettings())).toMatchObject({ maxSimultaneousJobs: 1 })
       await expect(page.locator('.status-run')).toHaveCount(3)

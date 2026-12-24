@@ -77,9 +77,11 @@ function createFakeWindow(destroyed: boolean = false): FakeWindow {
   return { isDestroyed: () => destroyed, webContents: { isDestroyed: () => destroyed, send: vi.fn() } }
 }
 
-async function load(): Promise<typeof import('./colab')> {
+async function load(parallelJobs = false): Promise<typeof import('./colab')> {
   vi.resetModules()
   harness.handlers.clear()
+  const { COLAB_FEATURES } = await import('../../shared/colab-features')
+  COLAB_FEATURES.parallelJobs = parallelJobs
   const colab = await import('./colab')
   return colab
 }
@@ -140,7 +142,7 @@ describe('Colab IPC', () => {
   })
 
   it('accepts two trainers only for the paid sign-in that explicitly opted in', async () => {
-    const colab = await load()
+    const colab = await load(true)
     colab.initializeColab()
     colab.setupColabIpcHandlers()
     const settings = { ...DEFAULT_COLAB_SETTINGS, enabled: true, maxSimultaneousJobs: 2, parallelSignedInAt: 'old' }
@@ -153,8 +155,18 @@ describe('Colab IPC', () => {
     }
   })
 
-  it('keeps a saved paid limit during unrelated offline edits but allows an immediate downgrade', async () => {
+  it('refuses a second trainer to a paid sign-in while the option is not offered', async () => {
     const colab = await load()
+    colab.initializeColab()
+    colab.setupColabIpcHandlers()
+    service.getAuthState.mockReturnValue({ status: 'signed-in', account: { tier: 'pro', signedInAt: 'current', email: 'paid@example.test' } })
+    await expect(call('saveSettings', { ...DEFAULT_COLAB_SETTINGS, enabled: true, maxSimultaneousJobs: 2, parallelSignedInAt: 'current' }))
+      .resolves.toMatchObject({ maxSimultaneousJobs: 1 })
+    expect(colab.getColabSettings().parallelSignedInAt).toBeUndefined()
+  })
+
+  it('keeps a saved paid limit during unrelated offline edits but allows an immediate downgrade', async () => {
+    const colab = await load(true)
     colab.initializeColab()
     colab.setupColabIpcHandlers()
     const settings = { ...DEFAULT_COLAB_SETTINGS, enabled: true, maxSimultaneousJobs: 2, parallelSignedInAt: 'current' }

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { COLAB_FEATURES } from '../../shared/colab-features'
 import { DEFAULT_COLAB_SETTINGS, effectiveColabLimit, type ColabSettings } from '../types/colab'
 import { ColabApiError } from './colab-api'
 import type { ColabRuntimePool } from './runtime-pool'
@@ -25,6 +26,8 @@ function simulation(): Simulation {
   return { ...h, settings }
 }
 
+beforeEach(() => { COLAB_FEATURES.parallelJobs = true })
+afterEach(() => { COLAB_FEATURES.parallelJobs = false })
 afterEach(removeTestFolders)
 
 async function twoRunning(): Promise<Simulation & { runs: ReturnType<Simulation['start']>[] }> {

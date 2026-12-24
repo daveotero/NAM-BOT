@@ -1,5 +1,42 @@
 # What's new in NAM-BOT
 
+## 0.8.0
+
+NAM-BOT can now train on a **Google Colab GPU**, on its own or alongside your computer. See the [changelog](CHANGELOG.md) for the full list and the [Colab guide](docs/colab-training.md) for details.
+
+### Train without a GPU, or without Python
+
+Sign in with Google under **Settings → Google Colab**, set **Training location** to **Google Colab**, and queue jobs as usual. NAM-BOT gets a GPU, uploads your audio, trains, downloads the finished model, and gives the GPU back. There is no notebook to open and nothing to install beyond the app.
+
+![Training location and Google Colab options in Settings](docs/screenshots/colab-settings.png)
+
+*Screenshots show example sessions and a simulated account, using recorded training curves.*
+
+### Two places at once
+
+Choose **Both** to train one job on this computer and another on Colab at the same time. Each job runs once, wherever a place opens up first. Switch locations from the status bar whenever you like: waiting jobs follow, and running jobs finish where they started.
+
+![Dashboard with one job training locally and another on a Colab GPU](docs/screenshots/dashboard.png)
+
+### Built for interruptions
+
+- If Google has no GPU for you, the job waits and NAM-BOT tries again. You can set a time limit and have the job train locally instead.
+- If your connection drops, training carries on and NAM-BOT catches up.
+- If Google takes the GPU back, NAM-BOT continues from the last checkpoint it copied to your computer.
+
+### What to know first
+
+- Your input and output recordings are uploaded to a Colab machine on **your own** Google account. Nothing goes to a NAM-BOT server.
+- Free GPUs are not guaranteed, and Google can end a free session without warning.
+- Paid Colab plans spend compute units while a GPU is assigned. NAM-BOT asks first, shows an estimated rate where it can, and releases the GPU when the work is done.
+- Keep NAM-BOT open and your computer awake while a Colab job runs.
+
+In our own runs with A2 Heavy 12, about 600 to 660 epochs took 3 hours 33 minutes on a T4, 1 hour 49 minutes on an L4, and 43 minutes on an A100. Your times will vary.
+
+### Also new
+
+- **Faster launch.** Environment checks now run when you open Diagnostics instead of every time the app starts.
+- **Drop audio where it belongs.** Drag a recording straight onto the input or output field of an open job.
 ## 0.7.0
 
 Since **0.6.0**, NAM-BOT has gained a redesigned workspace, larger packed models, and more control over training and exports. This overview includes the intervening 0.6.x updates. See the [changelog](CHANGELOG.md) for individual fixes and the [README](README.md) to get started.
@@ -9,10 +46,6 @@ Since **0.6.0**, NAM-BOT has gained a redesigned workspace, larger packed models
 Jobs, Presets, Settings, Diagnostics, and Setup Guide now share compact layouts and consistent controls. Main actions stay visible as you scroll, and the status bar keeps training and environment status in view.
 
 The retro look remains, with clearer typography, native window controls, and layouts that adapt to smaller windows and higher zoom. Windows commands are available from the menu button or **F10**; macOS uses the standard application menu.
-
-![NAM-BOT's redesigned Dashboard and desktop workspace](docs/screenshots/dashboard.png)
-
-*Screenshots show example sessions using recorded training curves.*
 
 ### Larger packed models and more room to experiment
 

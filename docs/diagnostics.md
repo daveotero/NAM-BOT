@@ -34,9 +34,9 @@ CPU training is a valid choice. If NAM-BOT sees an NVIDIA GPU on the computer bu
 
 The NAM Version tile checks the Python package used for training. It reports **Not detected** when the selected environment has no NAM installation NAM-BOT can read. Updates to the NAM-BOT desktop app are handled separately through [About and Check for Updates](about.md). A2 presets require `neural-amp-modeler` 0.13.0 or newer.
 
-## Google Colab problems (in development)
+## Google Colab problems
 
-*Not in a released version yet.* Backend, Accelerator, Training Launch, and NAM Version describe your **local** environment. A failing local check is not meant to stop a [Colab job](colab-training.md), unless you rely on the local fallback.
+Backend, Accelerator, Training Launch, and NAM Version describe your **local** environment. A failing local check is not meant to stop a [Colab job](colab-training.md), unless you rely on the local fallback.
 
 Colab is reported separately:
 
