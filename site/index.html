@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NAM-BOT: desktop training for Neural Amp Modeler</title>
+<meta name="description" content="NAM-BOT is a free desktop app that trains Neural Amp Modeler models on your computer or a Google Colab GPU.">
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header><div class="wrap"><a class="brand" href="/">NAM-BOT</a>
+<nav><a href="/privacy/">Privacy</a><a href="https://github.com/daveotero/nam-bot">GitHub</a></nav></div></header>
+<main class="wrap">
+<h1>Train amp and pedal models without babysitting a terminal</h1>
+<p class="lead">NAM-BOT is a desktop app for Windows and macOS that turns recordings of your amps and pedals into Neural Amp Modeler (NAM) models.</p>
+<div class="actions"><a class="button" href="https://github.com/daveotero/nam-bot/releases/latest">Download NAM-BOT</a><a href="https://github.com/daveotero/nam-bot#readme">Read the guide</a></div>
+<img class="shot" src="/dashboard.png" width="1400" height="1240" alt="The NAM-BOT Dashboard, with one job training on this computer and another on a Google Colab GPU">
+<h2>What it does</h2>
+<ul>
+<li>Queues one capture or a whole batch and trains them in order.</li>
+<li>Shows progress and validation error for every model as it learns.</li>
+<li>Stops when improvements settle, or after the number of epochs you choose.</li>
+<li>Saves reusable training presets you can share with other people.</li>
+</ul>
+<h2>Your computer, Google Colab, or both</h2>
+<p>Train on your own hardware, or sign in with Google and let NAM-BOT use a GPU on your own Google Colab account. It uploads the recordings for the job, runs the training, downloads the finished model, and releases the GPU.</p>
+<p>Google sign-in is optional and used only for Colab training. The <a href="/privacy/">privacy policy</a> says exactly what is accessed, uploaded, and stored.</p>
+<h2>Credits</h2>
+<p>NAM-BOT is an independent front end for <a href="https://github.com/sdatkinson/neural-amp-modeler">Neural Amp Modeler</a>, created by Steven Atkinson. It is not affiliated with or endorsed by Google.</p>
+</main>
+<footer><div class="wrap"><span>NAM-BOT is free, open-source software under the MIT license.</span><a href="/privacy/">Privacy policy</a><a href="https://github.com/daveotero/nam-bot/issues">Support</a></div></footer>
+</body>
+</html>

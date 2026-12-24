@@ -1,0 +1,26 @@
+/* Colors and type follow src/renderer/styles/tokens.css. */
+@font-face { font-family: 'VT323'; src: url('/fonts/vt323.woff2') format('woff2'); font-display: swap; }
+@font-face { font-family: 'Inter'; src: url('/fonts/inter-400.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'Inter'; src: url('/fonts/inter-600.woff2') format('woff2'); font-weight: 600; font-display: swap; }
+:root { color-scheme: dark; --cyan: #00f0ff; --magenta: #ff003c; --ash: #f4f4f5; --steel: #b4b4bd; --line: #303037; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #09090b; color: var(--ash); font: 17px/1.6 'Inter', system-ui, sans-serif; }
+.wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 72px; }
+header, footer { border-color: var(--line); border-style: solid; border-width: 0 0 1px; }
+footer { border-width: 1px 0 0; margin-top: 72px; color: var(--steel); font-size: 15px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; padding-block: 24px; }
+.brand { font: 34px/1 'VT323', monospace; color: var(--ash); text-decoration: none; text-shadow: 2px 0 var(--magenta), -2px 0 var(--cyan); }
+nav { display: flex; gap: 20px; font-size: 15px; }
+a { color: var(--cyan); text-underline-offset: 3px; }
+a:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+h1, h2 { font-family: 'VT323', monospace; font-weight: 400; line-height: 1.1; text-wrap: balance; }
+h1 { font-size: clamp(42px, 7vw, 68px); margin: 64px 0 16px; }
+h2 { font-size: 34px; margin: 52px 0 12px; }
+p, li { max-width: 68ch; }
+.lead { font-size: 20px; color: var(--steel); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; margin: 28px 0 44px; }
+.button { background: var(--cyan); color: #09090b; font-weight: 600; padding: 12px 22px; text-decoration: none; }
+img.shot { display: block; width: 100%; height: auto; border: 1px solid var(--line); }
+.updated { color: var(--steel); }
+main.text { max-width: 760px; }

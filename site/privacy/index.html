@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NAM-BOT privacy policy</title>
+<meta name="description" content="What NAM-BOT accesses, uploads and stores when you sign in with Google to train on Colab.">
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header><div class="wrap"><a class="brand" href="/">NAM-BOT</a>
+<nav><a href="/privacy/">Privacy</a><a href="https://github.com/daveotero/nam-bot">GitHub</a></nav></div></header>
+<main class="wrap text">
+<h1>Privacy policy</h1>
+<p class="updated">Last updated December 23, 2026</p>
+<p>NAM-BOT is a desktop app. It has no server of its own, no user accounts, no analytics, and no advertising. The people who make NAM-BOT do not receive your Google account details, your audio, or your models.</p>
+
+<h2>Google sign-in</h2>
+<p>Signing in with Google is optional. It is needed only to train on Google Colab. If you sign in, NAM-BOT asks Google for:</p>
+<ul>
+<li><strong>Access to your Colab resources</strong>, to start a GPU session, run training on it, check your Colab plan, and end the session.</li>
+<li><strong>Your account identity and email address</strong>, to show which account is signed in and to match interrupted jobs to the right account.</li>
+</ul>
+<p>NAM-BOT does not ask for access to Gmail, Google Drive, contacts, or your password.</p>
+
+<h2>What is uploaded</h2>
+<p>When you choose to train a job on Colab, NAM-BOT sends these directly from your computer to the Colab machine assigned to your own Google account:</p>
+<ul>
+<li>the job's input and output recordings, with their filenames;</li>
+<li>the training settings and training script;</li>
+<li>any save or stop request you make while it trains.</li>
+</ul>
+<p>The finished model, checkpoints, logs, and measurements are downloaded to your computer. Jobs that train on your computer upload nothing.</p>
+
+<h2>What is stored, and where</h2>
+<ul>
+<li>Your Google sign-in and email address are saved on your computer, encrypted by your operating system. If encryption is not available, they are kept only until you close NAM-BOT.</li>
+<li>Session and job records on your computer hold a one-way fingerprint of the email address.</li>
+<li>Files on the Colab machine are deleted with it when NAM-BOT releases the GPU or Google ends the session.</li>
+</ul>
+
+<h2>How Google data is used and shared</h2>
+<p>NAM-BOT uses information from Google only to provide Colab training in the app. It is not sold, used for advertising, used to train other models, or shared with anyone.</p>
+<p>NAM-BOT's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+<p>Google handles data on its own services under the <a href="https://policies.google.com/privacy">Google Privacy Policy</a> and the <a href="https://research.google.com/colaboratory/tos_v6.html">Colab terms</a>. Google also gives the project owner aggregate usage figures for the sign-in, such as request counts.</p>
+
+<h2>Other connections</h2>
+<p>NAM-BOT contacts GitHub to check for new versions of NAM-BOT and Neural Amp Modeler. GitHub receives your IP address, as with any web request.</p>
+
+<h2>Removing access and data</h2>
+<ul>
+<li>Choose <strong>Settings &gt; Google Colab &gt; Sign Out</strong> to remove the sign-in from your computer. NAM-BOT also asks Google to end its access.</li>
+<li>Remove NAM-BOT on your <a href="https://myaccount.google.com/connections">Google Account connections page</a> to end its access.</li>
+<li>Delete models, recordings, and job files from the folders you chose on your computer.</li>
+</ul>
+
+<h2>Changes and questions</h2>
+<p>Changes to this policy are published on this page with a new date, and its history is public in the <a href="https://github.com/daveotero/nam-bot">source repository</a>. For privacy questions, email <a href="mailto:nambot@daveotero.com">nambot@daveotero.com</a>. For help with the app, use <a href="https://github.com/daveotero/nam-bot/issues">GitHub Issues</a>, which are public.</p>
+</main>
+<footer><div class="wrap"><span>NAM-BOT is free, open-source software under the MIT license.</span><a href="/privacy/">Privacy policy</a><a href="https://github.com/daveotero/nam-bot/issues">Support</a></div></footer>
+</body>
+</html>
