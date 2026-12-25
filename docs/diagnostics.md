@@ -2,9 +2,9 @@
 
 Diagnostics checks whether NAM-BOT can reach your training environment, use its accelerator, and launch training. Start here if setup fails, training runs on an unexpected device, or a job will not start.
 
-![Diagnostics showing the four readiness checks and the Actions section](screenshots/diagnostics.png)
+![Diagnostics showing Google Colab and the four local readiness checks above the Actions section](screenshots/diagnostics.png)
 
-The screenshot shows an example NVIDIA environment. Your device and environment details will reflect your own machine.
+The screenshot shows an example NVIDIA environment and a simulated Google Colab Pro connection. Your device and environment details will reflect your own machine.
 
 ## Run the checks
 
@@ -14,7 +14,7 @@ NAM-BOT keeps the last result of each check for the current environment and work
 
 The page has four sections: **Overview**, **Actions**, **Check matrix**, and **Advanced details**. Start with Overview, follow the repair in Actions, then re-check. A successful Backend check alone does not establish that the whole training setup is ready.
 
-## Read the four overview tiles
+## Read the four local overview tiles
 
 | Check | What it tells you |
 | --- | --- |

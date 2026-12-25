@@ -69,7 +69,7 @@ The section also shows your account and plan. Paid plans show estimated compute 
 | --- | --- |
 | Google account: **Sign in with Google** or **Sign Out** | Signed out |
 | **Training location** | Starts at **This computer**. Choose **Google Colab** for cloud training or **Both** for the next available location. NAM-BOT asks before making existing local jobs eligible to upload audio to Google and use paid compute units. |
-| **GPU** | Automatic (recommended). NAM-BOT tries standard L4 first whenever Google lists it as eligible, then standard T4 when available. A healthy GPU stays in use. |
+| **GPU** | Automatic (recommended). The list shows the GPUs Google lets your account request, not which ones are free at that moment. NAM-BOT tries standard L4 first whenever Google lists it as eligible, then standard T4 when available. A healthy GPU stays in use. |
 | **Keep GPU ready (min)**, 0 to 120, paid plans only | 10. An idle GPU still spends compute units. Set to 0 to release it after about 30 seconds without work. |
 | **Wait for a GPU (min)**, 0 waits as long as it takes | 0 |
 | **Train on this computer instead** when the wait runs out or the account is blocked | Off; needs a maximum wait |

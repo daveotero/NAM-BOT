@@ -55,5 +55,6 @@
   --space-6: 24px;
   --control-height: 34px;
   --control-height-compact: 30px;
+  --control-width: 420px;
   --focus-ring: 2px solid var(--neon-cyan);
 }

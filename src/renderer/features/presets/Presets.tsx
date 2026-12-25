@@ -1308,7 +1308,7 @@ function PresetEditor({ session, onSessionChange, onSave, onCancel }: PresetEdit
                     <input
                       title="Author credited in this preset file."
                       id="preset-author-name"
-                      className="form-input"
+                      className="form-input form-input-short"
                       value={session.preset.author?.name ?? ''}
                       onChange={(event) => updatePresetAuthor({ name: event.target.value })}
                     />

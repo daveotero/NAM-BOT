@@ -145,6 +145,8 @@
 .job-label-detail { display: block; white-space: nowrap; color: var(--text-steel); font-size: var(--text-label); letter-spacing: 0; }
 .property-control { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .property-control .form-input, .property-control .form-select { width: 100%; }
+/* Choices and short names share one width; paths, links and long text use the full column. */
+.property-control > .form-select, .property-control > .form-input-short { max-width: var(--control-width); }
 .property-workspace .property-hint, .property-note { margin: 0; color: var(--text-steel); font-size: var(--text-secondary); line-height: 1.5; }
 .property-workspace .colab-idle-warning { color: var(--neon-gold); }
 .property-note { margin: 0 0 var(--space-4); }

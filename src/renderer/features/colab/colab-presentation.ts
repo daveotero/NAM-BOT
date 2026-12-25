@@ -168,16 +168,11 @@ function formatUnitsPerHour(units: number): string {
   return units.toLocaleString('en-US', { maximumFractionDigits: 2 })
 }
 
-/** One line for the GPU list: name, what it costs, and whether this account can use it. */
-export function formatGpuOptionLabel(option: ColabGpuOption, tier: ColabTier): string {
-  const parts = [option.label]
-  if (option.computeUnitsPerHour !== null) {
-    parts.push(`${formatUnitsPerHour(option.computeUnitsPerHour)} units/hour`)
-  } else if (tier === 'free' && option.eligible) {
-    parts.push('no units')
-  }
-  const label = parts.join(' - ')
-  return option.eligible ? label : `${label} (not on your plan)`
+/** One line for the GPU list: the name, plus the hourly rate when it is known. */
+function formatGpuOptionLabel(option: ColabGpuOption): string {
+  return option.computeUnitsPerHour === null
+    ? option.label
+    : `${option.label} - ${formatUnitsPerHour(option.computeUnitsPerHour)} units/hour`
 }
 
 export interface ColabGpuChoice {
@@ -186,16 +181,21 @@ export interface ColabGpuChoice {
   disabled: boolean
 }
 
-/** The GPU select's options, including a saved choice that Google no longer offers. */
-export function buildGpuChoices(options: ColabGpuOption[], preferredGpu: string, tier: ColabTier): ColabGpuChoice[] {
+/**
+ * The GPUs this account can request, plus a saved choice that Google no longer offers.
+ * Being listed is not a promise that Google has that GPU free right now.
+ */
+export function buildGpuChoices(options: ColabGpuOption[], preferredGpu: string): ColabGpuChoice[] {
   const disabled = options.some(option => option.id === 'auto' && !option.eligible)
   const choices: ColabGpuChoice[] = [{ value: 'auto', label: disabled ? 'Automatic (unavailable)' : 'Automatic (recommended)', disabled }]
   for (const option of options) {
-    if (option.id === 'auto') continue
-    choices.push({ value: option.id, label: formatGpuOptionLabel(option, tier), disabled: !option.eligible })
+    if (option.id === 'auto' || !option.eligible) continue
+    choices.push({ value: option.id, label: formatGpuOptionLabel(option), disabled: false })
   }
-  if (preferredGpu !== 'auto' && !options.some((option) => option.id === preferredGpu)) {
-    choices.push({ value: preferredGpu, label: `${preferredGpu} (not offered right now)`, disabled: true })
+  if (!choices.some((choice) => choice.value === preferredGpu)) {
+    const name = options.find((option) => option.id === preferredGpu)?.label ?? preferredGpu
+    // Before the list loads there is nothing to compare the saved choice with.
+    choices.push({ value: preferredGpu, label: options.length > 0 ? `${name} (not offered to this account)` : name, disabled: true })
   }
   return choices
 }

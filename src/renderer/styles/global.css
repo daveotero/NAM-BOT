@@ -2066,16 +2066,6 @@ input[type="number"] {
 .colab-actions, .colab-account { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .colab-account > span { min-width: 0; overflow-wrap: anywhere; }
 .colab-account .colab-rate { flex: 0 1 auto; max-width: calc(100% - var(--control-height-compact) - var(--space-2)); }
-.colab-intro {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-3) var(--space-5);
-  padding: var(--space-4);
-  background: var(--bg-void);
-  border-left: 2px solid var(--neon-cyan);
-}
-.colab-intro p { flex: 1 1 38ch; max-width: 72ch; margin: 0; }
 .colab-info {
   display: grid;
   place-items: center;

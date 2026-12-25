@@ -90,9 +90,17 @@ describe('Colab presentation', () => {
     expect(getColabAvailability({ available: true, authState: signedIn, settings: enabled }).usable).toBe(true)
   })
 
-  it('marks ineligible and missing GPUs', () => {
-    const choices = buildGpuChoices([{ id: 'a100', label: 'A100', computeUnitsPerHour: null, eligible: false }], 'gone', 'free')
-    expect(choices.map((choice) => choice.disabled)).toEqual([false, true, true])
+  it('lists only GPUs the account can request, without guessing cost or capacity', () => {
+    const options = [
+      { id: 'auto', label: 'Automatic', computeUnitsPerHour: null, eligible: true },
+      { id: 'T4', label: 'T4', computeUnitsPerHour: null, eligible: true },
+      { id: 'A100', label: 'A100', computeUnitsPerHour: null, eligible: false }
+    ]
+    const labels = (preferred: string): string[] => buildGpuChoices(options, preferred).map(choice => choice.label)
+    expect(labels('auto')).toEqual(['Automatic (recommended)', 'T4'])
+    expect(labels('A100')).toEqual(['Automatic (recommended)', 'T4', 'A100 (not offered to this account)'])
+    expect(buildGpuChoices(options, 'gone').at(-1)).toEqual({ value: 'gone', label: 'gone (not offered to this account)', disabled: true })
+    expect(buildGpuChoices([], 'T4').at(-1)).toEqual({ value: 'T4', label: 'T4', disabled: true })
   })
 
   it('counts down and then says it is trying', () => {
@@ -169,7 +177,7 @@ describe('free-tier notice and unit rates', () => {
       { id: 't4', label: 'T4', computeUnitsPerHour: 1.32, eligible: true }
     ]
     options.unshift({ id: 'auto', label: 'Automatic', computeUnitsPerHour: 2.73, eligible: true })
-    expect(buildGpuChoices(options, 'auto', 'pro').map(choice => choice.label)).toEqual(['Automatic (recommended)', 'L4 - 2.73 units/hour', 'T4 - 1.32 units/hour'])
+    expect(buildGpuChoices(options, 'auto').map(choice => choice.label)).toEqual(['Automatic (recommended)', 'L4 - 2.73 units/hour', 'T4 - 1.32 units/hour'])
     expect(getUnitRateHint(options, 'auto', 'pro')).toBe('L4: ~2.73 compute units/hour · If unavailable, T4: ~1.32 compute units/hour')
     expect(getUnitRateHint(options, 't4', 'pro')).toBe('T4: ~1.32 compute units/hour')
     expect(getUnitRateHint(options, 'auto', 'pro', 'T4')).toMatch(/^In use: T4: ~1.32/)

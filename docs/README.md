@@ -1,12 +1,13 @@
 # NAM-BOT guides
 
-If this is your first time training locally, start with [Set up NAM-BOT](setup-guide.md). It explains the desktop download, the separate Python environment, and your first training job. The [project README](../README.md) gives a shorter introduction; [What's new](../WHATS_NEW.md) walks through the changes in 0.7.0.
+If this is your first time training with NAM-BOT, start with [Set up NAM-BOT](setup-guide.md) for local training or [Train on Google Colab](colab-training.md) to skip local Python setup. The [project README](../README.md) gives a shorter overview, and [What's new](../WHATS_NEW.md) walks through the changes in 0.8.0.
 
 ## Train and manage models
 
 | What you want to do | Guide |
 | --- | --- |
 | Install NAM-BOT, connect Conda, or set up CPU, NVIDIA, AMD, or Apple training | [Setup Guide](setup-guide.md) |
+| Train on a Google Colab GPU without local Python setup | [Google Colab](colab-training.md) |
 | Create a job or batch, manage the queue, and find exported models | [Jobs](jobs-system.md) |
 | Choose a training mode, follow convergence, or save during training | [Jobs: training mode and convergence](jobs-system.md#training-mode-and-convergence) and [save and stop choices](jobs-system.md#export-during-training-and-stop-choices) |
 | Choose a recipe, train larger packed models, or share your own preset | [Presets](presets-system.md) |
@@ -16,7 +17,6 @@ If this is your first time training locally, start with [Set up NAM-BOT](setup-g
 | Diagnose a failed check, missing GPU, or blocked training launch | [Diagnostics](diagnostics.md) |
 | Check the app version, find credits, or download an update | [About and updates](about.md) |
 | Use application menus, keyboard shortcuts, zoom, and fullscreen | [Menus and keyboard](desktop-shell.md#menu-and-keyboard) |
-| Train on a Google Colab GPU | [Google Colab](colab-training.md) |
 
 ## Work on NAM-BOT
 
@@ -27,7 +27,7 @@ If this is your first time training locally, start with [Set up NAM-BOT](setup-g
 | Mac builds, packaging, and platform checks | [macOS support](macos-support.md) |
 | Shared typography, components, and visual checks | [UI style guide](ui-style-guide.md) |
 | CI, preview builds, and tagged releases | [Release workflow](release-workflow.md) |
-| Features covered by these guides and their implementation references | [0.7.0 documentation coverage](feature-coverage.md) |
+| Features covered by these guides and their implementation references | [0.8.0 documentation coverage](feature-coverage.md) |
 | Google's Colab limits, terms, and sign-in requirements | [Colab limits and policy](colab-limits-and-policy.md), [spike measurements](colab-remote-training-spike.md) |
 | What has been tested against real Colab | [Colab verification record](colab-verification.md) |
 | Report a security concern | [Security policy](../SECURITY.md) |

@@ -26,6 +26,7 @@ See [What's New in 0.8.0](WHATS_NEW.md) for a tour of Google Colab training.
 - The status bar shows where each active job is training and on which device.
 - NAM-BOT no longer runs its environment checks at launch, which started about ten Conda and Python processes each time. The Dashboard and status bar show the last saved results with the date they were checked, and opening Diagnostics runs fresh checks.
 - A2 jobs read the installed NAM version themselves when they start, instead of waiting for Diagnostics to run.
+- Tightened Settings and Preset form field layouts, and refreshed the README, user guides, and screenshots for 0.8.0.
 - Updated Electron and other dependencies with security fixes.
 
 ## [0.7.1] - 2026-10-30

@@ -10,7 +10,7 @@ Sign in with Google under **Settings → Google Colab**, set **Training location
 
 ![Training location and Google Colab options in Settings](docs/screenshots/colab-settings.png)
 
-*Screenshots show example sessions and a simulated account, using recorded training curves.*
+*Screenshots show example sessions and a simulated account, using generated training curves.*
 
 ### Two places at once
 
@@ -37,6 +37,7 @@ In our own runs with A2 Heavy 12, about 600 to 660 epochs took 3 hours 33 minute
 
 - **Faster launch.** Environment checks now run when you open Diagnostics instead of every time the app starts.
 - **Drop audio where it belongs.** Drag a recording straight onto the input or output field of an open job.
+
 ## 0.7.0
 
 Since **0.6.0**, NAM-BOT has gained a redesigned workspace, larger packed models, and more control over training and exports. This overview includes the intervening 0.6.x updates. See the [changelog](CHANGELOG.md) for individual fixes and the [README](README.md) to get started.

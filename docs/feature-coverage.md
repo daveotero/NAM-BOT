@@ -1,6 +1,6 @@
-# 0.7.0 documentation coverage
+# 0.8.0 documentation coverage
 
-This checklist maps the app's public features to user instructions and the source that defines their behavior. It covers the existing workflows as well as the 0.7.0 release themes described in [What's new](../WHATS_NEW.md). Use the [guide index](README.md) for everyday help.
+This checklist maps the app's public features to user instructions and the source that defines their behavior. It covers the existing workflows as well as the 0.8.0 release themes described in [What's new](../WHATS_NEW.md). Use the [guide index](README.md) for everyday help.
 
 The implementation references make this a maintenance checklist, not a claim that every hardware configuration or release artifact has been tested. The release workflow and its platform checks are documented separately.
 
@@ -13,14 +13,14 @@ The implementation references make this a maintenance checklist, not a claim tha
 | CPU, NVIDIA CUDA, AMD ROCm, Apple Silicon MPS, Intel Mac limits | [Setup paths](setup-guide.md#create-a-new-environment) | [In-app Setup Guide](../src/renderer/features/help/Help.tsx) |
 | NAM version compatibility and A2 requirements | [Diagnostics](diagnostics.md), [Setup](setup-guide.md) | [Diagnostics](../src/renderer/features/diagnostics/Diagnostics.tsx) |
 | Package metadata checks and Lightning recovery advisory | [Setup recovery](setup-guide.md#lightning-security-block), [Diagnostics](diagnostics.md) | [Backend](../src/main/backend), [In-app Setup Guide](../src/renderer/features/help/Help.tsx) |
-| Four readiness summaries, repair actions, check matrix, advanced details | [Diagnostics](diagnostics.md) | [Diagnostics](../src/renderer/features/diagnostics/Diagnostics.tsx) |
+| Five readiness summaries (Google Colab and four local checks), saved launch status, repair actions, check matrix, advanced details | [Diagnostics](diagnostics.md) | [Diagnostics](../src/renderer/features/diagnostics/Diagnostics.tsx) |
 | Re-check, command copying, AI prompt and raw JSON exports; sharing privacy | [Diagnostics](diagnostics.md) | [Diagnostics](../src/renderer/features/diagnostics/Diagnostics.tsx) |
 
 ## Create jobs and manage training
 
 | Feature | Documentation | Implementation |
 | --- | --- | --- |
-| Single-job editor, file picker, drag and drop, and batches | [Jobs](jobs-system.md) | [Jobs](../src/renderer/features/jobs/Jobs.tsx) |
+| Single-job editor, file picker, drag and drop (including onto audio fields), and batches | [Jobs](jobs-system.md) | [Jobs](../src/renderer/features/jobs/Jobs.tsx) |
 | Bundled V3 signal, Save Default to Disk, and custom input | [Jobs](jobs-system.md), [First model](setup-guide.md#train-your-first-model) | [Jobs](../src/renderer/features/jobs/Jobs.tsx) |
 | Preset choice, default preset, and selected packed submodels | [Jobs](jobs-system.md), [Presets](presets-system.md) | [Editor defaults](../src/renderer/features/jobs/jobEditorSession.ts), [Training types](../src/shared/training.ts) |
 | Auto convergence levels and maximum; fixed epochs; manual override and Use Preset | [Training mode](jobs-system.md#training-mode-and-convergence), [Presets](presets-system.md) | [Training fields](../src/renderer/features/jobs/TrainingModeFields.tsx), [Convergence policy](../src/shared/convergence.ts) |
@@ -79,7 +79,7 @@ The implementation references make this a maintenance checklist, not a claim tha
 | Version, credits, stable update checks, downloads, and platform menu placement | [About](about.md) | [About](../src/renderer/features/about/About.tsx), [Application menu](../src/main/shell/appMenu.ts) |
 | Source setup, validation, CI, Windows/Mac packaging, and release channels | [Contributing](../CONTRIBUTING.md), [macOS](macos-support.md), [Release workflow](release-workflow.md) | [Scripts](../package.json), [Workflows](../.github/workflows) |
 
-## Google Colab training (0.8.0)
+## Google Colab training
 
 | Feature | Documentation | Implementation |
 | --- | --- | --- |
@@ -93,6 +93,6 @@ The implementation references make this a maintenance checklist, not a claim tha
 
 ## Release themes covered
 
-The 0.7.0 themes all have both implementation references above and user-facing instructions: the desktop redesign, expanded packed presets, auto convergence, snapshot and save-and-stop exports, live chart inspection, and report sharing. The guides also retain first-use setup, ordinary queue management, metadata, preset exchange, diagnostics, and application preferences.
+The 0.8.0 themes all have both implementation references above and user-facing instructions: Google Colab GPU training without local Python setup, queue-wide Training location with parallel Local and Colab runs, reconnect and checkpoint recovery, cached startup diagnostics, and direct audio-field drops. The guides also retain the 0.7.0 workflows (desktop redesign, expanded packed presets, auto convergence, snapshot and save-and-stop exports, live chart inspection, and report sharing) as well as first-use setup, queue management, metadata, preset exchange, diagnostics, and preferences.
 
 Keep this checklist current when a public feature changes. Update the owning guide and in-app help together, and describe release-specific changes in What's new rather than repeating the release history throughout the user guides.

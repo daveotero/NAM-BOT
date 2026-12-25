@@ -2,9 +2,9 @@
 
 The Dashboard gives you a quick view of active training, your training record, and the environment NAM-BOT is using. Open [Jobs](jobs-system.md) when you want to create, queue, edit, or export a run.
 
-![Dashboard showing an active training run, lifetime statistics, and diagnostic summaries](screenshots/dashboard.png)
+![Dashboard showing one local run and one Google Colab run training together, lifetime statistics, and diagnostic summaries](screenshots/dashboard.png)
 
-The screenshot uses an example session with recorded training metrics.
+The screenshot uses example sessions and a simulated Google account with generated training curves.
 
 ## Job counts
 

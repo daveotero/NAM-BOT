@@ -35,7 +35,7 @@ If this build says Colab training is not available, it was built without a Googl
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Training location | This computer | Choose **Google Colab** or **Both** for waiting and new jobs. Signing out keeps the selection. Reconnect or choose **This computer** before queuing. |
-| GPU | Automatic (recommended) | NAM-BOT asks for a standard L4 whenever Google lists it as eligible, regardless of plan. If L4 is unavailable, it tries an eligible standard T4. Other GPUs and high-memory variants require an explicit selection. An eligible manual selection also falls back to T4 on capacity. A healthy session is reused. |
+| GPU | Automatic (recommended) | The list shows the GPUs Google lets your account request, not which ones are free at that moment. With Automatic, NAM-BOT asks for a standard L4 whenever Google lists it as eligible, regardless of plan. If L4 is unavailable, it tries an eligible standard T4. Other GPUs and high-memory variants require an explicit selection. An eligible manual selection also falls back to T4 on capacity. A healthy session is reused. |
 | Keep GPU ready (min) | 10 | **Paid plans only.** Keep the idle GPU ready for the next job, up to 120 minutes. Set to 0 to skip the extended wait. |
 | Wait for a GPU (min) | 0 | How long to keep asking when Google has no GPU for you. 0 waits as long as it takes. |
 | Train on this computer instead | Off | When the wait runs out, or Google has blocked the account, trains the job locally. Needs a maximum wait to turn on, and a working local environment. |

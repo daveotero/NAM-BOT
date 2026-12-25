@@ -185,9 +185,9 @@ Return to NAM-BOT and [connect this environment in Settings](#connect-an-existin
 
 Open **Diagnostics**. Opening it runs the checks; choose **Re-check All** after changing an environment or installing packages.
 
-![Diagnostics showing Backend, Accelerator, Training Launch, and NAM Version checks passing](./screenshots/diagnostics.png)
+![Diagnostics showing Google Colab, Backend, Accelerator, Training Launch, and NAM Version checks passing](./screenshots/diagnostics.png)
 
-The screenshot uses an example NVIDIA setup. Your accelerator and environment details will reflect your own machine.
+The screenshot uses an example NVIDIA setup with a simulated Google Colab Pro connection. Your accelerator and environment details will reflect your own machine.
 
 | Check | What you need |
 | --- | --- |

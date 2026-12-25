@@ -4,7 +4,6 @@ import { COLAB_FEATURES } from '../../../shared/colab-features'
 import { TRAINING_LOCATION } from '../../../shared/training'
 import { effectiveColabLimit, eligibleForParallelColab } from '../../../main/types/colab'
 import { DraftNumberInput } from '../../components/DraftInput'
-import NamBotWordmark from '../../components/NamBotWordmark'
 import { useColabStore } from '../../state/colab-store'
 import { readWholeNumber } from '../../utils/number-input'
 import type { ColabSettings } from '../../state/colab-api'
@@ -80,12 +79,6 @@ export default function ColabSettingsSection(): JSX.Element {
 
   return (
     <>
-      <div className="colab-intro">
-        <NamBotWordmark />
-        <p className="ui-text-body">{signedIn
-          ? 'Training location applies to waiting and new jobs. Running jobs stay where they are.'
-          : 'Train your models on Google’s cloud GPUs without installing Python or NAM locally. NAM-BOT uploads your training audio and automatically downloads the finished models.'}</p>
-      </div>
       <div className="property-row">
         <span className="form-label">Google account</span>
         <div className="property-control" id="colab-account-control">
@@ -110,6 +103,7 @@ export default function ColabSettingsSection(): JSX.Element {
               )}
             </div>
           )}
+          {!signedIn && !signingIn && <p className="property-hint">Train on Google’s cloud GPUs without installing Python or NAM. NAM-BOT uploads your training audio and downloads the finished models.</p>}
           {signingIn && <p className="property-hint">Finish signing in in your browser, then come back to NAM-BOT.</p>}
           {authState.status === 'error' && <p role="alert" className="operation-error">{authState.message}</p>}
           {actionError && <p role="alert" className="operation-error">{actionError}</p>}
@@ -125,7 +119,7 @@ export default function ColabSettingsSection(): JSX.Element {
 
       <div className="property-row">
         <span className="form-label" id="training-location-label"
-          title="Applies to waiting and new jobs across the queue.">Training location</span>
+          title="Applies to waiting and new jobs across the queue. Running jobs stay where they are.">Training location</span>
         <div className="property-control">
           <TrainingLocationSelector id="training-location" value={settings.trainingLocation}
             disabled={!ready} canUseColab={canUseColab} reasonId={!canUseColab ? 'colab-account-control' : undefined}
@@ -143,9 +137,9 @@ export default function ColabSettingsSection(): JSX.Element {
             <label className="form-label" htmlFor="colab-gpu">GPU</label>
             <div className="property-control">
               <select id="colab-gpu" className="form-select" value={settings.preferredGpu} disabled={noEligibleGpu}
-                title="Automatic tries L4 whenever Google offers it to your account, then T4. A healthy session stays in use."
+                title="Lists the GPUs Google lets your account request. Automatic tries L4 when it is listed, then T4. A healthy session stays in use."
                 onChange={(event) => update({ preferredGpu: event.target.value })}>
-                {buildGpuChoices(gpuOptions, settings.preferredGpu, tier ?? 'unknown').map((choice) => (
+                {buildGpuChoices(gpuOptions, settings.preferredGpu).map((choice) => (
                   <option key={choice.value} value={choice.value} disabled={choice.disabled}>{choice.label}</option>
                 ))}
               </select>

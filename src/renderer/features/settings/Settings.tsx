@@ -249,7 +249,7 @@ export default function Settings() {
                 <DraftTextInput
                   title="Name of the Conda environment where Neural Amp Modeler and PyTorch are installed."
                   id="settings-environment-name"
-                  className="form-input"
+                  className="form-input form-input-short"
                   value={localSettings.environmentName || ''}
                   onValueChange={(text) => {
                     setLocalSettings({ ...localSettings, environmentName: text || null })
@@ -356,7 +356,7 @@ export default function Settings() {
                 title="Pre-fills author information for new jobs and presets."
                 id="settings-author-name"
                 type="text"
-                className="form-input"
+                className="form-input form-input-short"
                 value={localSettings.defaultAuthorName || ''}
                 onChange={(e) => {
                   setLocalSettings({ ...localSettings, defaultAuthorName: e.target.value })
